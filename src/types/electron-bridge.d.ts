@@ -1,4 +1,53 @@
-export {};
+import type { Card } from '../data/types';
+
+export type CardgenArgs = {
+  movesSAN?: string[];
+  moves?: string;
+  pgn?: string;
+  fen?: string;
+  saveCard?: boolean;
+  duplicateStrategy?: 'skip' | 'overwrite' | 'prompt' | 'keep-both';
+  tags?: string[];
+  config?: {
+    otherAnswersAcceptance: number;
+    maxOtherAnswerCount: number;
+    depth: number;
+    threads: number;
+    hash: number;
+  };
+};
+
+export type CardgenSummary = {
+  moveSequence: string;
+  answer: string;
+  evalDisplay: string;
+};
+
+export type AutoAddOptions = {
+  username?: string;
+  limit?: number;
+  fromDate?: string;
+  toDate?: string;
+  config?: CardgenArgs['config'];
+};
+export type AutoAddProgress = {
+  phase?: string;
+  index?: number;
+  total?: number;
+  url?: string;
+  fen?: string;
+  pgn?: string;
+  message?: string;
+  posIdx?: number;
+  posTotal?: number;
+  creating?: boolean;
+  seq?: number;
+  deviated?: boolean;
+  expected?: string;
+  got?: string;
+  forced?: boolean;
+};
+type AutoAddResult = { ok: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean };
 
 declare global {
   interface Window {
@@ -10,30 +59,24 @@ declare global {
         threads: number;
         hash: number;
       }) => Promise<boolean>;
-      makeCard?: (args: {
-        movesSAN?: string[];
-        moves?: string;
-        pgn?: string;
-        fen?: string;
-        duplicateStrategy?: 'skip' | 'overwrite' | 'prompt' | 'keep-both';
-        tags?: string[];
-        config?: {
-          otherAnswersAcceptance: number;
-          maxOtherAnswerCount: number;
-          depth: number;
-          threads: number;
-          hash: number;
-        };
-      }) => Promise<{ ok: boolean; message: string; id?: string; deckId?: string; skipped?: boolean; existingId?: string }>;
+      makeCard?: (args: CardgenArgs) => Promise<{
+        ok: boolean;
+        message: string;
+        id?: string;
+        deckId?: string;
+        skipped?: boolean;
+        existingId?: string;
+        summary?: CardgenSummary;
+      }>;
       cancel?: () => void;
     };
 
     autogen?: {
-      scanChessCom: (opts: { username?: string; limit?: number; fromDate?: string; toDate?: string }) => Promise<{ ok: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean }>;
-      scanLichess?: (opts: { username?: string; limit?: number; fromDate?: string; toDate?: string }) => Promise<{ ok: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean }>;
+      scanChessCom: (opts: AutoAddOptions) => Promise<AutoAddResult>;
+      scanLichess?: (opts: AutoAddOptions) => Promise<AutoAddResult>;
       cancel: () => void;
-      onProgress: (cb: (p: { phase?: string; index?: number; total?: number; url?: string; fen?: string; pgn?: string; message?: string; posIdx?: number; posTotal?: number; creating?: boolean; seq?: number; deviated?: boolean; expected?: string; got?: string; forced?: boolean }) => void) => () => void;
-      onDone: (cb: (r: { ok?: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean }) => void) => () => void;
+      onProgress: (cb: (p: AutoAddProgress) => void) => () => void;
+      onDone: (cb: (r: AutoAddResult) => void) => () => void;
     };
 
     answers?: {
@@ -42,10 +85,10 @@ declare global {
     };
 
     cards?: {
-      readAll?: () => Promise<any[]>;
-      readOne: (id: string) => Promise<any | null>;
-      update: (card: any) => Promise<boolean>;
-      create?: (card: any) => Promise<boolean>;
+      readAll?: () => Promise<Card[]>;
+      readOne: (id: string) => Promise<Card | null>;
+      update: (card: Card) => Promise<boolean>;
+      create?: (card: Card) => Promise<boolean>;
       setDue?: (id: string, due: string | 'new' | undefined) => Promise<boolean>;
       exportToDownloads?: () => Promise<{ ok: boolean; path?: string; message?: string }>;
       exportJsonToDownloads?: (cards: any[], name?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;

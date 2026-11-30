@@ -8,6 +8,7 @@ import { KeybindsProvider } from './context/KeybindsProvider';
 import './styles.css';
 import logo from '../assets/logo.png';
 import ErrorBoundary from './components/ErrorBoundary';
+import EvaluationOverlay from './components/EvaluationOverlay';
 
 import StatsPage from './pages/StatsPage';
 import CollectionPage from './pages/CollectionPage';
@@ -255,6 +256,7 @@ export default function App() {
                 <Route path="/edit/:cardId" element={<EditCardPage />} /> {/* NEW */}
                 <Route path="/manage/:deckId" element={<ManageDeckPage />} />
               </Routes>
+              <EvaluationOverlay />
             </ErrorBoundary>
           </div>
         </HashRouter>

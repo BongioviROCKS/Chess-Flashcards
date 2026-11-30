@@ -3,7 +3,7 @@ import { allCards, replaceCards } from '../data/cardStore';
 import type { Card } from '../data/types';
 import BoardPlayer from '../components/BoardPlayer';
 import { Deck, getChildrenOf, getDeckById, getRootDecks, getDeckPath } from '../decks';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useBackKeybind } from '../hooks/useBackKeybind';
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import { Chess } from 'chess.js';
@@ -287,6 +287,8 @@ const RESIZER_W = 6;
 
 export default function CollectionPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const linkedCardId = searchParams.get('card');
   useBackKeybind(() => navigate(-1), true);
   const { binds } = useKeybinds();
   const backKeys = formatActionKeys(binds, 'app.back');
@@ -330,7 +332,16 @@ export default function CollectionPage() {
   }, [dragging, leftW, centerW]);
 
   // --- Filters ---
-  const all = allCards();
+  const [all, setAll] = useState(allCards);
+  useEffect(() => {
+    let mounted = true;
+    void window.cards?.readAll?.().then(cards => {
+      if (!mounted || !Array.isArray(cards)) return;
+      replaceCards(cards);
+      setAll(allCards());
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, [linkedCardId]);
   const [search, setSearch] = useState<string>('');
   const [selectedDecks, setSelectedDecks] = useState<Set<string>>(new Set());
   const [tagSel, setTagSel] = useState<Set<string>>(new Set());
@@ -453,7 +464,9 @@ export default function CollectionPage() {
     return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('mousedown', close); };
   }, []);
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(linkedCardId);
+  const linkedRowRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { setSelectedId(linkedCardId); }, [linkedCardId]);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -479,10 +492,15 @@ export default function CollectionPage() {
   }, [importMenuOpen]);
 
   const selected = useMemo(() => (selectedId ? all.find(c => c.id === selectedId) || null : null), [all, selectedId]);
+  useEffect(() => {
+    if (linkedCardId && selected?.id === linkedCardId) {
+      linkedRowRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [linkedCardId, selected]);
 
   // --- Draft + save ---
   const [draft, setDraft] = useState<Draft | null>(null);
-  useEffect(() => { setDraft(selected ? toDraft(selected) : null); }, [selectedId]);
+  useEffect(() => { setDraft(selected ? toDraft(selected) : null); }, [selected]);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -527,6 +545,7 @@ export default function CollectionPage() {
       } else {
         replaceCards([...all, duplicate]);
       }
+      setAll(allCards());
       setSelectedId(duplicate.id);
     } catch (e: any) {
       setDupErr(e?.message || 'Failed to duplicate card.');
@@ -563,6 +582,7 @@ export default function CollectionPage() {
       const cards = Array.isArray(res.cards) ? (res.cards as Card[]) : null;
       if (cards) {
         replaceCards(cards);
+        setAll(allCards());
         setSelectedId(null);
       }
       const sourceName = res.source ? String(res.source).split(/[\\/]/).pop() : 'selected file';
@@ -750,7 +770,7 @@ export default function CollectionPage() {
               {/* Body */}
               <div>
                 {filtered.map(c => (
-                  <div key={c.id} onClick={() => setSelectedId(c.id)} style={{ display: 'grid', gridTemplateColumns: colTemplate, background: selectedId === c.id ? 'rgba(91,140,255,0.12)' : 'transparent', cursor: 'pointer', borderTop: '1px solid var(--border)' }}>
+                  <div key={c.id} ref={c.id === linkedCardId ? linkedRowRef : undefined} onClick={() => setSelectedId(c.id)} style={{ display: 'grid', gridTemplateColumns: colTemplate, background: selectedId === c.id ? 'rgba(91,140,255,0.12)' : 'transparent', cursor: 'pointer', borderTop: '1px solid var(--border)' }}>
                     {visibleColumns.map((col, i) => (
                       <div key={col.key} style={{ padding: '8px 8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', borderRight: i < visibleColumns.length - 1 ? '1px solid var(--border)' : undefined }}>{col.render(c)}</div>
                     ))}

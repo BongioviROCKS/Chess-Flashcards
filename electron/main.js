@@ -3,7 +3,6 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
 import { Chess } from 'chess.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -272,7 +271,7 @@ function registerIpc() {
 
   const sleep = (ms) => new Promise(res => setTimeout(res, ms));
 
-  async function fetchJson(url) {
+  async function fetchJson(url, signal) {
     const res = await fetch(url, {
       headers: {
         'Accept': 'application/json',
@@ -280,7 +279,9 @@ function registerIpc() {
         'User-Agent': 'ChessFlashcards/0.1 (+https://github.com/)'
       },
       cache: 'no-store',
+      signal,
     }).catch((e) => ({ ok: false, status: 0, statusText: e?.message }));
+    signal?.throwIfAborted();
     if (!res || !res.ok) {
       const code = res?.status || 'ERR';
       const msg = res?.statusText || 'network error';
@@ -317,96 +318,28 @@ function registerIpc() {
     (c) => c?.deck === deckId && fenKey4(c?.fields?.fen) === fenKey4(fen)
   );
 
-  // ---------- Make-card runner (packaging-safe) ----------
-  function runMakeCardWithMoves(movesSAN = [], { timeoutMs = 30000, shouldCancel } = {}) {
-    if (typeof shouldCancel === 'function' && shouldCancel()) {
-      return Promise.resolve({ ok: false, cancelled: true });
-    }
-    // In packaged builds, call the exported API directly (no system Node dependency).
-    if (!isDev) {
-      return (async () => {
-        try {
-          const script = path.resolve(ROOT, 'scripts', 'make-card.js');
-          const mod = await import(pathToFileURL(script).href);
-          if (typeof mod?.createCard !== 'function') {
-            throw new Error('createCard export not found in make-card.js');
-          }
-          if (typeof shouldCancel === 'function' && shouldCancel()) {
-            return { ok: false, cancelled: true };
-          }
-          await mod.createCard({
-            movesSAN,
-            resolveEngine: { baseDir: app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), packaged: app.isPackaged }
-          });
-          return { ok: true, code: 0, stdout: '' };
-        } catch (e) {
-          console.warn('[scan] programmatic make-card failed:', e?.message || e);
-          return { ok: false, code: -1, error: e?.message || String(e) };
-        }
-      })();
-    }
-
-    // In dev, keep spawning Node (with robust error/timeout handling).
-    return new Promise((resolve) => {
-      try {
-        const script = path.resolve(ROOT, 'scripts', 'make-card.js');
-        const args = [script, '--moves', movesSAN.join(' ')];
-        const nodeCmd = process.platform === 'win32' ? 'node.exe' : 'node';
-        console.log(`[scan] make-card spawn moves=${movesSAN.length} first='${(movesSAN[0]||'')}'`);
-        const child = spawn(nodeCmd, args, {
-          cwd: ROOT,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-          shell: false,
-          detached: false,
-        });
-
-        let out = '';
-        let settled = false;
-        const cleanup = (result) => {
-          if (settled) return;
-          settled = true;
-          try { clearTimeout(timer); } catch {}
-          try { child.stdout?.removeAllListeners(); } catch {}
-          try { child.stderr?.removeAllListeners(); } catch {}
-          resolve(result);
-        };
-
-        child.stdout.on('data', (buf) => { out += String(buf); });
-        child.stderr.on('data', (buf) => { const s = String(buf).trim(); if (s) console.warn('[make-card:stderr]', s); });
-
-        child.once('error', (err) => {
-          console.warn('[scan] make-card spawn error:', err?.message || err);
-          cleanup({ ok: false, code: -1, error: err?.message || String(err) });
-        });
-
-        const timer = setTimeout(() => {
-          console.warn('[scan] make-card timeout, killing child');
-          try { child.kill(process.platform === 'win32' ? undefined : 'SIGKILL'); } catch {}
-        }, timeoutMs);
-
-        const cancelTimer = setInterval(() => {
-          try {
-            if (typeof shouldCancel === 'function' && shouldCancel()) {
-              console.log('[scan] make-card cancel requested; killing child');
-              try { child.kill(process.platform === 'win32' ? undefined : 'SIGKILL'); } catch {}
-              cleanup({ ok: false, cancelled: true });
-            }
-          } catch {}
-        }, 150);
-
-        child.once('close', (code) => {
-          if (code === 0) console.log('[scan] make-card ok');
-          else console.warn('[scan] make-card exited', code);
-          cleanup({ ok: code === 0, stdout: out, code });
-        });
-
-        child.once('close', () => { try { clearInterval(cancelTimer); } catch {} });
-      } catch (e) {
-        console.error('[scan] make-card spawn error', e);
-        resolve({ ok: false, error: e });
-      }
+  async function runCardgen(args) {
+    const script = path.resolve(ROOT, 'scripts', 'make-card.js');
+    const { createCard } = await import(pathToFileURL(script).href);
+    return createCard({
+      ...args,
+      resolveEngine: {
+        baseDir: app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'),
+        packaged: app.isPackaged,
+      },
     });
+  }
+
+  async function runMakeCardWithMoves(movesSAN, config, signal) {
+    const runSignal = isDev ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
+    try {
+      await runCardgen({ movesSAN, config, signal: runSignal });
+      return { ok: true };
+    } catch (error) {
+      if (signal.aborted) return { ok: false, cancelled: true };
+      console.warn('[scan] make-card failed:', error?.message || error);
+      return { ok: false };
+    }
   }
 
   // Count user's to-move review positions in a game (for progress granularity)
@@ -434,7 +367,7 @@ function registerIpc() {
     }
   };
 
-  async function scanOneGameForUser(game, usernameLC, onPosProgress /* ({ posIdx, posTotal, fen, pathKey }) => void */, forcedMap = {}, shouldCancel = () => false) {
+  async function scanOneGameForUser(game, usernameLC, onPosProgress, forcedMap, config, signal) {
     const url = String(game?.url || '').trim();
     const pgn = String(game?.pgn || '').trim();
     if (!url || !pgn) return { skipped: true };
@@ -454,7 +387,7 @@ function registerIpc() {
     console.log(`[scanGame] start url=${url} color=${userColor} plies=${sans.length} positions=${posTotal}`);
 
     while (i < sans.length) {
-      if (shouldCancel()) return { created, stopped: true, cancelled: true };
+      if (signal.aborted) return { created, stopped: true, cancelled: true };
       const turn = chess.turn(); // 'w' or 'b'
       if (turn !== userColor) {
         // Not user's turn; advance one move from game if available
@@ -487,7 +420,7 @@ function registerIpc() {
         const historySans = chess.history(); // SAN[] up to this position
         console.log('[scanGame] creating card for pathKey:', pathKey);
         try { onPosProgress?.({ posIdx, posTotal, fen, pathKey, creating: true }); } catch {}
-        const res = await runMakeCardWithMoves(historySans, { shouldCancel });
+        const res = await runMakeCardWithMoves(historySans, config, signal);
         if (!res.ok) {
           console.warn('[scanGame] make-card failed for pathKey');
           return { created, stopped: true, cancelled: !!res.cancelled };
@@ -551,55 +484,59 @@ function registerIpc() {
     }
   });
 
-  // Run scripts/make-card.js from the renderer request (dev: spawn; prod: in-process)
+  // Run scripts/make-card.js in-process for the renderer.
+  let activeCardgenRun = null;
+  let activeAutoScan = null;
+  const waitForAutoAdd = 'Auto Add is running. Wait for it to finish or cancel it from Auto Add.';
+  const waitForManualAdd = 'Manual Add is running. Wait for it to finish or cancel it from Manual Add.';
   ipcMain.handle('cardgen:make-card', async (_evt, payload) => {
+    if (activeAutoScan) return { ok: false, message: waitForAutoAdd };
+    if (activeCardgenRun) return { ok: false, message: 'A Stockfish job is already running.' };
+    const run = new AbortController();
+    activeCardgenRun = run;
     try {
-      const script = path.resolve(ROOT, 'scripts', 'make-card.js');
-      const mod = await import(pathToFileURL(script).href);
-      const { moves, pgn, fen, config, duplicateStrategy, tags } = payload || {};
+      const { movesSAN, moves, pgn, fen, config, saveCard, duplicateStrategy, tags } = payload || {};
       // Be tolerant of callers: accept either duplicateStrategy or legacy dup
       const dupFromPayload = (typeof duplicateStrategy === 'string' && duplicateStrategy)
         || (typeof (payload?.dup) === 'string' && payload.dup)
         || 'skip';
-      const movesList = typeof moves === 'string' ? moves.trim().split(/\s+/).filter(Boolean) : Array.isArray(moves) ? moves : [];
+      const movesList = Array.isArray(movesSAN) && movesSAN.length ? movesSAN : Array.isArray(moves) ? moves : [];
       console.log('[ipc:cardgen:make-card] programmatic call', {
         dup: dupFromPayload,
-        movesCount: Array.isArray(movesList) ? movesList.length : 0,
+        saveCard: saveCard !== false,
+        movesCount: movesList.length,
         hasPGN: !!(pgn && String(pgn).trim()),
         hasFEN: !!(fen && String(fen).trim()),
         cfg: config ? { acc: config.otherAnswersAcceptance, moac: config.maxOtherAnswerCount, depth: config.depth, threads: config.threads, hash: config.hash } : null,
       });
-      const res = await mod.createCard({
+      const res = await runCardgen({
         movesSAN: movesList,
+        moves: typeof moves === 'string' ? moves : '',
         pgn: typeof pgn === 'string' ? pgn : '',
         fen: typeof fen === 'string' ? fen : '',
         config: (config && typeof config === 'object') ? config : undefined,
-        resolveEngine: { baseDir: app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), packaged: app.isPackaged },
         duplicateStrategy: dupFromPayload,
+        saveCard: saveCard !== false,
+        signal: run.signal,
         tags: Array.isArray(tags) ? tags : undefined,
       });
       const message = (res && typeof res.message === 'string')
         ? res.message
         : (res?.skipped ? 'Skipped: duplicate exists.' : 'Card created.');
       console.log('[ipc:cardgen:make-card] createCard finished', { id: res?.id, deckId: res?.deckId, skipped: res?.skipped });
-      return { ok: res?.ok !== false, message, id: res?.id, deckId: res?.deckId, skipped: res?.skipped, existingId: res?.existingId };
+      return { ...res, ok: res?.ok !== false, message };
     } catch (e) {
+      if (run.signal.aborted) return { ok: false, message: 'Cancelled' };
       console.error('[cardgen:make-card] failed (programmatic only):', e);
       return { ok: false, message: e?.message || 'Programmatic createCard failed' };
+    } finally {
+      activeCardgenRun = null;
     }
   });
 
   // Allow renderer to cancel in-flight card generation (kill Stockfish)
-  ipcMain.on('cardgen:cancel', async () => {
-    try {
-      const script = path.resolve(ROOT, 'scripts', 'make-card.js');
-      const mod = await import(pathToFileURL(script).href);
-      if (typeof mod.cancelCurrent === 'function') {
-        try { mod.cancelCurrent(); } catch {}
-      }
-    } catch (e) {
-      console.warn('[ipc:cardgen:cancel] failed to signal cancel:', e);
-    }
+  ipcMain.on('cardgen:cancel', () => {
+    activeCardgenRun?.abort(new Error('Cancelled'));
   });
 
   // Cards file I/O
@@ -752,14 +689,13 @@ function registerIpc() {
   });
 
   // -------------------- Chess.com Auto-Scan --------------------
-  const cancelFlags = new Map(); // webContentsId -> boolean
   ipcMain.on('autogen:cancel', (evt) => {
-    const id = evt.sender.id;
-    cancelFlags.set(id, true);
-    try { console.log(`[scan] cancel requested from wc=${id}`); } catch {}
+    if (activeAutoScan?.owner === evt.sender.id) activeAutoScan.controller.abort(new Error('Cancelled'));
   });
 
   ipcMain.handle('autogen:scan-chesscom', async (evt, payload) => {
+    if (activeCardgenRun) return { ok: false, message: waitForManualAdd };
+    if (activeAutoScan) return { ok: false, message: waitForAutoAdd };
     const usernameLC = String(payload?.username || '').trim().toLowerCase();
     if (!usernameLC) {
       // Send done even on early validation errors
@@ -769,14 +705,19 @@ function registerIpc() {
 
     const wc = evt.sender;
     const wcId = wc.id;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    activeAutoScan = { owner: wcId, controller };
+    const config = payload?.config && typeof payload.config === 'object' ? payload.config : undefined;
+    let scannedCount = 0;
+    let createdCount = 0;
     let finished = false;
     let progressSeq = 0;
     const emitProgress = (p) => {
       const msg = { ...p, seq: progressSeq += 1 };
       try {
-        const target = BrowserWindow.fromId(wcId);
-        if (target && !target.isDestroyed()) {
-          target.webContents.send('autogen:progress', msg);
+        if (!wc.isDestroyed()) {
+          wc.send('autogen:progress', msg);
           return;
         }
       } catch {}
@@ -804,7 +745,6 @@ function registerIpc() {
       return payload;
     };
     try {
-      cancelFlags.set(wcId, false);
       const forcedMap = loadAnswerOverrides();
       const limitRaw = Number(payload?.limit);
       const limit = (Number.isFinite(limitRaw) && limitRaw > 0) ? limitRaw : Number.MAX_SAFE_INTEGER;
@@ -827,16 +767,14 @@ function registerIpc() {
 
       // Get monthly archives
       const archUrl = `https://api.chess.com/pub/player/${encodeURIComponent(usernameLC)}/games/archives`;
-      const arch = await fetchJson(archUrl);
+      const arch = await fetchJson(archUrl, signal);
       const months = Array.isArray(arch?.archives) ? arch.archives.slice().reverse() : []; // newest first
       console.log(`[scan] archives=${months.length}`);
-      let scannedCount = 0;
-      let createdCount = 0;
 
       // Collect up to N most recent unscanned games
       const queue = [];
       for (const mUrl of months) {
-        if (queue.length >= limit || cancelFlags.get(wcId)) break;
+        if (queue.length >= limit || signal.aborted) break;
         console.log(`[scan] fetch month: ${mUrl}`);
         const mMatch = /\/(\d{4})\/(\d{2})$/.exec(mUrl);
         const mYear = mMatch ? Number(mMatch[1]) : null;
@@ -848,8 +786,9 @@ function registerIpc() {
         if (fromTs && monthEnd && monthEnd < fromTs) break; // archives are newest-first
         let monthData;
         try {
-          monthData = await fetchJson(mUrl);
+          monthData = await fetchJson(mUrl, signal);
         } catch (e) {
+          signal.throwIfAborted();
           console.warn('[scan] failed month fetch:', mUrl, e?.message || e);
           continue;
         }
@@ -882,7 +821,7 @@ function registerIpc() {
 
       let idx = 0;
       for (const g of queue) {
-        if (cancelFlags.get(wcId)) break;
+        if (signal.aborted) break;
         const gameKey = String(g?.url || g?.uuid || '').trim();
         console.log(`[scan] process ${idx + 1}/${queue.length}: ${gameKey}`);
 
@@ -908,11 +847,12 @@ function registerIpc() {
             creating,
             message
           });
-        }, forcedMap, () => !!cancelFlags.get(wcId));
+        }, forcedMap, config, signal);
 
         // game-done tick
         const deviated = !!res?.deviated;
         const cancelledGame = !!res?.cancelled;
+        if (res?.created) createdCount += res.created;
         if (!cancelledGame) {
           if (deviated) {
             const prevSize = scannedMap.size;
@@ -920,7 +860,6 @@ function registerIpc() {
             if (scannedMap.size !== prevSize) ledgerDirty = true;
           }
           scannedCount += 1;
-          if (res?.created) createdCount += res.created;
           if (ledgerDirty) persistLedger();
         }
         const gameMessage = res?.cancelled
@@ -949,19 +888,22 @@ function registerIpc() {
       // Persist ledger
       if (ledgerDirty) persistLedger();
 
-      const cancelled = !!cancelFlags.get(wcId);
+      const cancelled = signal.aborted;
       const msg = `${cancelled ? 'Scan canceled.' : 'Scan complete.'} Games processed: ${scannedCount}. New cards: ${createdCount}.`;
       emitProgress({ phase: 'done', index: queue.length, total: queue.length, message: msg });
       const result = { ok: true, message: msg, scanned: scannedCount, created: createdCount, cancelled };
       console.log(`[scan] done wc=${wcId} cancelled=${cancelled} scanned=${scannedCount} created=${createdCount}`);
       return finish(result);
     } catch (e) {
+      if (signal.aborted) {
+        const message = `Scan canceled. Games processed: ${scannedCount}. New cards: ${createdCount}.`;
+        return finish({ ok: true, message, scanned: scannedCount, created: createdCount, cancelled: true });
+      }
       const msg = e?.message || 'Scan failed.';
       console.error('[scan] fatal error:', msg);
       return finish({ ok: false, message: msg });
     } finally {
-      // Optional: reset cancel flag for this wc to avoid stale state
-      cancelFlags.set(wcId, false);
+      activeAutoScan = null;
     }
   });
   ipcMain.handle('decks:setLimits', async (_evt, storeObj) => {

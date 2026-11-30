@@ -11,21 +11,17 @@
     "predev": "cross-env STOCKFISH_ASSET_BASE_URL=https://github.com/BongioviROCKS/Chess-Flashcards/releases/download/stockfish-v17.1 node scripts/ensure-stockfish.cjs",
     "prestart": "cross-env STOCKFISH_ASSET_BASE_URL=https://github.com/BongioviROCKS/Chess-Flashcards/releases/download/stockfish-v17.1 node scripts/ensure-stockfish.cjs",
     "prebuild": "cross-env STOCKFISH_ASSET_BASE_URL=https://github.com/BongioviROCKS/Chess-Flashcards/releases/download/stockfish-v17.1 node scripts/ensure-stockfish.cjs",
-
     "dev": "run-script-os",
     "dev:win32": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env STOCKFISH_PATH=engines/stockfish.exe ELECTRON_START_URL=http://localhost:5173 electron .\"",
     "dev:darwin": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env STOCKFISH_PATH=engines/stockfish ELECTRON_START_URL=http://localhost:5173 electron .\"",
     "dev:linux": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env STOCKFISH_PATH=engines/stockfish ELECTRON_START_URL=http://localhost:5173 electron .\"",
-
     "web:dev": "vite",
     "build:renderer": "vite build",
     "build": "npm run build:renderer && npx electron-builder",
-
     "start": "run-script-os",
     "start:win32": "cross-env STOCKFISH_PATH=engines/stockfish.exe electron .",
     "start:darwin": "cross-env STOCKFISH_PATH=engines/stockfish electron .",
     "start:linux": "cross-env STOCKFISH_PATH=engines/stockfish electron .",
-
     "icons:deps": "npm i -D sharp icon-gen",
     "icons:gen": "node scripts/make-icons.js",
     "icons:clean": "npm remove -D sharp icon-gen",
@@ -70,19 +66,19 @@
   "devDependencies": {
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.1",
+    "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^9.0.0",
     "cross-env": "^7.0.3",
-    "electron": "^31.0.0",
+    "electron": "^45.5.0",
     "run-script-os": "^1.1.6",
     "typescript": "^5.5.4",
-    "vite": "^5.4.0",
+    "vite": "^8.4.0",
     "wait-on": "^8.0.0"
   },
   "dependencies": {
     "chess.js": "^1.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.25.1"
+    "react-router-dom": "^7.18.7"
   }
 }

@@ -209,6 +209,57 @@ body {
   font-size: 13px;
 }
 
+.board-square-button {
+  cursor: pointer;
+}
+
+.board-square-button:focus-visible {
+  outline: none;
+  stroke: var(--accent);
+  stroke-width: 0.08;
+}
+
+.evaluation-overlay {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 450;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  font-size: 13px;
+}
+
+.evaluation-overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.evaluation-overlay-header .button {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: inherit;
+}
+
+.evaluation-overlay-details {
+  margin-top: 8px;
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.evaluation-overlay-details a {
+  display: inline-block;
+  margin-top: 5px;
+  color: var(--accent);
+}
+
 .icon-btn {
   width: 24px;
   height: 24px;

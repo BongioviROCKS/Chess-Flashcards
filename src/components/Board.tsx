@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Chess } from 'chess.js';
+import React, { useMemo, useState } from 'react';
+import { Chess, SQUARES, type PieceSymbol, type Square } from 'chess.js';
 import { ensureFullFen, START_FEN } from '../utils/fen';
 
 type Orientation = 'white' | 'black';
@@ -12,6 +12,11 @@ type BoardProps = {
   highlight?: { from?: string; to?: string } | null;
   /** show algebraic coordinate guides on the board */
   showCoordinates?: boolean;
+  interaction?: {
+    selected: Square | null;
+    targets: ReadonlySet<Square>;
+    onSelect: (square: Square) => void;
+  };
 };
 
 const PIECE_UNICODE: Record<string, string> = {
@@ -19,6 +24,13 @@ const PIECE_UNICODE: Record<string, string> = {
   K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
   // black
   k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟',
+};
+
+const PIECE_NAMES: Record<PieceSymbol, string> = {
+  k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn',
+};
+const ARROW_DIRECTIONS: Record<string, [number, number] | undefined> = {
+  ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
 };
 
 function safeFen(fen: string): string {
@@ -63,8 +75,10 @@ export default function Board({
   orientation = 'white',
   highlight = null,
   showCoordinates = false,
+  interaction,
 }: BoardProps) {
   const sFen = useMemo(() => safeFen(fen), [fen]);
+  const [focusedSquare, setFocusedSquare] = useState<Square>(orientation === 'white' ? 'e2' : 'e7');
 
   const data = useMemo(() => {
     const chess = new Chess(sFen);
@@ -73,28 +87,15 @@ export default function Board({
     return board;
   }, [sFen]);
 
-  // square size in px
-  const sq = size / 8;
-
   // prepare highlight rects
   const hlRects: Array<{ x: number; y: number }> = useMemo(() => {
     const out: Array<{ x: number; y: number }> = [];
-    if (highlight?.from) {
-      const fr = squareToFileRank(highlight.from);
-      if (fr) {
-        const { x, y } = fileRankToXY(fr[0], fr[1], orientation);
-        out.push({ x, y });
-      }
-    }
-    if (highlight?.to) {
-      const tr = squareToFileRank(highlight.to);
-      if (tr) {
-        const { x, y } = fileRankToXY(tr[0], tr[1], orientation);
-        out.push({ x, y });
-      }
+    for (const square of new Set([highlight?.from, highlight?.to, interaction?.selected])) {
+      const position = square && squareToFileRank(square);
+      if (position) out.push(fileRankToXY(position[0], position[1], orientation));
     }
     return out;
-  }, [highlight, orientation]);
+  }, [highlight, interaction?.selected, orientation]);
 
   const coordTextStyle = useMemo<React.CSSProperties>(() => ({
     fill: 'rgba(255, 255, 255, 0.95)',
@@ -134,12 +135,15 @@ export default function Board({
 
   return (
     <svg
-      role="img"
+      role={interaction ? 'group' : 'img'}
       aria-label="Chess board"
       width={size}
       height={size}
       viewBox="0 0 8 8"
-      style={{ borderRadius: 8, overflow: 'hidden', boxShadow: '0 0 0 1px var(--border-strong)' }}
+      style={{
+        borderRadius: 8, overflow: 'hidden', boxShadow: '0 0 0 1px var(--border-strong)',
+        ...(interaction ? { display: 'block', maxWidth: '100%', height: 'auto' } : {}),
+      }}
     >
       {/* squares */}
       {Array.from({ length: 64 }, (_, idx) => {
@@ -235,6 +239,60 @@ export default function Board({
               {label}
             </text>
           ))}
+        </>
+      )}
+
+      {interaction && (
+        <>
+          {[...interaction.targets].map(square => {
+            const [file, rank] = squareToFileRank(square)!;
+            const { x, y } = fileRankToXY(file, rank, orientation);
+            const occupied = !!data[7 - rank][file];
+            return (
+              <circle key={square} cx={x + 0.5} cy={y + 0.5} r={occupied ? 0.44 : 0.13}
+                fill={occupied ? 'none' : 'var(--accent)'} stroke={occupied ? 'var(--accent)' : undefined}
+                strokeWidth={0.06} aria-hidden="true" />
+            );
+          })}
+          <g>
+            {SQUARES.map((_, index) => {
+              const boardIndex = orientation === 'white' ? index : 63 - index;
+              const square = SQUARES[boardIndex];
+              const piece = data[Math.floor(boardIndex / 8)][boardIndex % 8];
+              const x = index % 8;
+              const y = Math.floor(index / 8);
+              const pieceLabel = piece ? `, ${piece.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[piece.type]}` : '';
+              return (
+                <rect
+                  key={square}
+                  className="board-square-button"
+                  data-square={square}
+                  x={x} y={y} width={1} height={1} fill="transparent"
+                  role="button"
+                  tabIndex={square === focusedSquare ? 0 : -1}
+                  aria-pressed={square === interaction.selected}
+                  aria-label={`${square}${pieceLabel}${interaction.targets.has(square) ? ', legal destination' : ''}`}
+                  onFocus={() => setFocusedSquare(square)}
+                  onClick={() => interaction.onSelect(square)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      interaction.onSelect(square);
+                      return;
+                    }
+                    const direction = ARROW_DIRECTIONS[event.key];
+                    if (!direction) return;
+                    event.preventDefault();
+                    const nextX = x + direction[0];
+                    const nextY = y + direction[1];
+                    if (nextX < 0 || nextX > 7 || nextY < 0 || nextY > 7) return;
+                    const target = event.currentTarget.parentElement?.children[nextY * 8 + nextX] as SVGRectElement | undefined;
+                    target?.focus();
+                  }}
+                />
+              );
+            })}
+          </g>
         </>
       )}
     </svg>

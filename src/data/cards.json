@@ -530,5 +530,89 @@
       }
     },
     "due": "new"
+  },
+  {
+    "id": "c_1775309106924_z34b",
+    "deck": "white-other",
+    "tags": [],
+    "fields": {
+      "moveSequence": "e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Qf6 Ne2 Bc5 Nf4 g5 Nd3 Bb6 h4 gxh4",
+      "fen": "r1b1k1nr/pppp1p1p/1bn2q2/8/4P2p/3N4/PPP2PP1/RNBQKB1R w KQkq -",
+      "answer": "Nc3",
+      "answerFen": "r1b1k1nr/pppp1p1p/1bn2q2/8/4P2p/2NN4/PPP2PP1/R1BQKB1R b KQkq -",
+      "eval": {"kind": "cp", "value": 73, "depth": 40},
+      "exampleLine": ["Nc3", "d6", "Nd5", "Qg6", "Rxh4", "h5", "Qd2", "Bg4", "f3", "Be6", "Nxb6", "axb6", "Qf2", "O-O-O", "b3", "Rh7", "Bb2", "Qg5", "f4", "Qe7", "f5", "Bd7", "f6", "Qe6", "Be2", "Ne5", "Nxe5", "dxe5", "a4", "Qxf6", "g4", "Qg5", "gxh5", "Kb8", "a5", "bxa5", "Rxa5", "Be6", "Qa7+", "Kc8", "Rh2", "Nf6", "Rxe5"],
+      "otherAnswers": [
+        {"move": "a4", "eval": {"kind": "cp", "value": 29, "depth": 40}}
+      ],
+      "depth": 9,
+      "creationCriteria": {
+        "createdAt": "2026-04-04T13:25:06.924Z",
+        "input": {"movesSAN": ["e4", "e5", "Nf3", "Nc6", "d4", "exd4", "Nxd4", "Qf6", "Ne2", "Bc5", "Nf4", "g5", "Nd3", "Bb6", "h4", "gxh4"], "pgn": "", "fen": "r1b1k1nr/pppp1p1p/1bn2q2/8/4P2p/3N4/PPP2PP1/RNBQKB1R w KQkq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 1052147,
+        "engineBest": {"move": "Nc3", "eval": {"kind": "cp", "value": 73, "depth": 40}},
+        "forced": null,
+        "enginePath": "engines/stockfish.exe"
+      }
+    },
+    "due": "new"
+  },
+  {
+    "id": "c_1777430821610_slzc",
+    "deck": "white-other",
+    "tags": [],
+    "fields": {
+      "moveSequence": "e4 e5 Nf3 Nf6 Nxe5 Nc6 Nxc6 dxc6 d3 Bc5",
+      "fen": "r1bqk2r/ppp2ppp/2p2n2/2b5/4P3/3P4/PPP2PPP/RNBQKB1R w KQkq -",
+      "answer": "Be2",
+      "answerFen": "r1bqk2r/ppp2ppp/2p2n2/2b5/4P3/3P4/PPP1BPPP/RNBQK2R b KQkq -",
+      "eval": {"kind": "cp", "value": 200, "depth": 40},
+      "exampleLine": ["Be2", "Ng4", "Bxg4", "Qh4", "Qf3", "Qxg4", "Qxg4", "Bxg4", "Nc3", "Be6", "f3", "h5", "h4", "a5", "a4", "O-O-O", "Ne2", "f6", "Bd2", "b6", "Bc3", "Kb7", "g3", "Rhg8", "Kf1", "Bd6", "b3", "Rh8", "Nf4", "Bf7", "Kg2", "Rdg8", "Ne2", "Be6", "Kf2", "Rd8", "Bb2", "Rd7", "Ba3", "Be5", "Rab1", "Rc8", "f4", "Bd6", "Bxd6", "cxd6"],
+      "otherAnswers": [
+        {"move": "h3", "eval": {"kind": "cp", "value": 187, "depth": 40}},
+        {"move": "Qf3", "eval": {"kind": "cp", "value": 163, "depth": 40}},
+        {"move": "f3", "eval": {"kind": "cp", "value": 161, "depth": 40}}
+      ],
+      "depth": 6,
+      "creationCriteria": {
+        "createdAt": "2026-04-29T02:47:01.610Z",
+        "input": {"movesSAN": ["e4", "e5", "Nf3", "Nf6", "Nxe5", "Nc6", "Nxc6", "dxc6", "d3", "Bc5"], "pgn": "", "fen": "r1bqk2r/ppp2ppp/2p2n2/2b5/4P3/3P4/PPP2PPP/RNBQKB1R w KQkq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 927405,
+        "engineBest": {"move": "Be2", "eval": {"kind": "cp", "value": 200, "depth": 40}},
+        "forced": null,
+        "enginePath": "engines/stockfish.exe"
+      }
+    },
+    "due": "new"
+  },
+  {
+    "id": "c_1780679550966_g3jy",
+    "deck": "black-other",
+    "tags": [],
+    "fields": {
+      "moveSequence": "e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Nf6 Nxc6 bxc6 Nc3 Bb4 Bd3 d5 e5 Ng4 h3 Nxe5 O-O",
+      "fen": "r1bqk2r/p1p2ppp/2p5/3pn3/1b6/2NB3P/PPP2PP1/R1BQ1RK1 b kq -",
+      "answer": "Bd6",
+      "answerFen": "r1bqk2r/p1p2ppp/2pb4/3pn3/8/2NB3P/PPP2PP1/R1BQ1RK1 w kq -",
+      "eval": {"kind": "cp", "value": 171, "depth": 40},
+      "exampleLine": ["Bd6", "Bf4", "Qf6", "Bg3", "O-O", "Re1", "h6", "Bf1", "Bf5", "Ne2", "Be4", "Nf4", "Rfe8", "Rc1", "Ng6", "Nxg6", "Bxg3", "fxg3", "Qxg6", "Kh2", "c5", "Bd3", "c6", "Bxe4", "Rxe4", "Rxe4", "Qxe4", "Qd2", "Re8", "Qa5", "Qe3", "Rf1", "Qe2", "Rc1", "Re3", "Qxa7", "Qf2", "Qxc5", "Qxg3+", "Kg1"],
+      "otherAnswers": [
+        {"move": "Qf6", "eval": {"kind": "cp", "value": 146, "depth": 40}},
+        {"move": "O-O", "eval": {"kind": "cp", "value": 127, "depth": 40}}
+      ],
+      "depth": 10,
+      "creationCriteria": {
+        "createdAt": "2026-06-05T17:12:30.966Z",
+        "input": {"movesSAN": ["e4", "e5", "Nf3", "Nc6", "d4", "exd4", "Nxd4", "Nf6", "Nxc6", "bxc6", "Nc3", "Bb4", "Bd3", "d5", "e5", "Ng4", "h3", "Nxe5", "O-O"], "pgn": "1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Nf6 5. Nxc6 bxc6 6. Nc3 Bb4 7. Bd3 d5 8.\ne5 Ng4 9. h3 Nxe5 10. O-O", "fen": "r1bqk2r/p1p2ppp/2p5/3pn3/1b6/2NB3P/PPP2PP1/R1BQ1RK1 b kq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 1383292,
+        "engineBest": {"move": "Bd6", "eval": {"kind": "cp", "value": 171, "depth": 40}},
+        "forced": null,
+        "enginePath": "engines/stockfish.exe"
+      }
+    },
+    "due": "new"
   }
 ]

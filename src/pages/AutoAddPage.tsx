@@ -1,29 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSettings } from '../state/settings';
 import { useBackKeybind } from '../hooks/useBackKeybind';
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import CardCreationSettingsSection from '../components/CardCreationSettingsSection';
-import { replaceCards } from '../data/cardStore';
 import ToggleSwitch from '../components/ToggleSwitch';
-
-type Progress = {
-  phase?: string;
-  index?: number;
-  total?: number;
-  url?: string;
-  fen?: string;
-  pgn?: string;
-  message?: string;
-  posIdx?: number;
-  posTotal?: number;
-  creating?: boolean;
-  seq?: number;
-  deviated?: boolean;
-  expected?: string;
-  got?: string;
-  forced?: boolean;
-};
+import { getAddConflict } from '../state/addActivity';
+import { cancelAutoAddScan, startAutoAddScan, useAutoAddScan } from '../state/autoAddScan';
 
 const loadTimeframe = () => {
   try {
@@ -61,64 +44,16 @@ export default function AutoAddPage() {
   useEffect(() => setChessEnabled(!!settings.chessComEnabled), [settings.chessComEnabled]);
   useEffect(() => setLichessEnabled(!!settings.lichessEnabled), [settings.lichessEnabled]);
 
-  const [status, setStatus] = useState<string | null>(null);
+  const { status, error, busy, cancelling, moveSequence } = useAutoAddScan();
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const cleanupRef = useRef<{ offProg?: () => void; offDone?: () => void }>({});
-  const lastProgressAt = useRef<number>(0);
-
-  const saveCardgenConfig = async () => {
-    try {
-      await window.cardgen?.saveConfig?.({
-        otherAnswersAcceptance: Number(settings.otherAnswersAcceptance ?? 0),
-        maxOtherAnswerCount: Number(settings.maxOtherAnswerCount ?? 0),
-        depth: Number(settings.stockfishDepth ?? 25),
-        threads: 1,
-        hash: 1024,
-      });
-    } catch {}
-  };
-
-  useEffect(() => () => {
-    cleanupRef.current.offProg?.();
-    cleanupRef.current.offDone?.();
-  }, []);
-
-  const formatStatusFromProgress = useCallback((p: Progress | null) => {
-    if (!p) return null;
-    if (p.message) return p.message;
-    if (p.phase === 'start') {
-      const total = Math.max(0, Math.floor(p.total ?? 0));
-      return total ? `Scanning ${total} game${total === 1 ? '' : 's'}...` : 'No new games to scan.';
-    }
-    if (p.phase === 'game' || p.phase === 'game:done') {
-      const total = Math.max(1, Math.floor(p.total ?? 1));
-      const idx = Math.min(total, Math.max(1, Math.floor(p.index ?? 1)));
-      const prefix = p.phase === 'game:done' ? 'Finished' : 'Scanning';
-      return `${prefix} game ${idx}/${total}`;
-    }
-    if (p.phase === 'creating' || p.phase === 'position') {
-      const totalGames = Math.max(1, Math.floor(p.total ?? 1));
-      const gameIdx = Math.min(totalGames, Math.max(1, Math.floor(p.index ?? 1)));
-      const prefix = p.phase === 'creating' ? 'Creating card' : 'Evaluating move';
-      return `${prefix} (game ${gameIdx}/${totalGames})`;
-    }
-    if (p.phase === 'done') return p.message || 'Scan complete.';
-    return p.phase || null;
-  }, []);
-
-  const finishScan = useCallback((message?: string) => {
-    setBusy(false);
-    setStatus(message || 'Scan complete.');
-    try { cleanupRef.current.offProg?.(); } catch {}
-    try { cleanupRef.current.offDone?.(); } catch {}
-  }, []);
 
   const startScan = () => {
     setErr(null);
-    setStatus(null);
-    setProgress(null);
+    const conflict = getAddConflict('auto');
+    if (conflict) {
+      setErr(conflict);
+      return;
+    }
 
     const enabledCount = Number(chessEnabled) + Number(lichessEnabled);
     if (!enabledCount) {
@@ -142,62 +77,19 @@ export default function AutoAddPage() {
       return;
     }
 
-    update({
-      chessComUser: chessUser,
-      lichessUser: lichessUser,
-      chessComEnabled: chessEnabled,
-      lichessEnabled: lichessEnabled,
+    update({ chessComUser: chessUser, lichessUser, chessComEnabled: chessEnabled, lichessEnabled });
+    void startAutoAddScan(target, {
+      username,
+      fromDate,
+      toDate,
+      config: {
+        otherAnswersAcceptance: Number(settings.otherAnswersAcceptance ?? 0),
+        maxOtherAnswerCount: Number(settings.maxOtherAnswerCount ?? 0),
+        depth: Number(settings.stockfishDepth ?? 25),
+        threads: 1,
+        hash: 1024,
+      },
     });
-
-    cleanupRef.current.offProg?.();
-    cleanupRef.current.offDone?.();
-    cleanupRef.current.offProg = window.autogen?.onProgress?.((p: Progress) => {
-      lastProgressAt.current = Date.now();
-      const msg = formatStatusFromProgress(p || null);
-      if (msg) setStatus(msg);
-      setProgress(p ? { ...p } : null);
-    }) || undefined;
-    cleanupRef.current.offDone = window.autogen?.onDone?.(async (res: { ok?: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean }) => {
-      finishScan(res?.message || (res?.ok ? 'Scan complete.' : 'Finished'));
-      if (res?.ok) {
-        try {
-          const arr = await (window as any).cards?.readAll?.();
-          if (arr) replaceCards(arr as any);
-        } catch {}
-      }
-    }) || undefined;
-
-    const opts: any = { username };
-    if (fromDate) opts.fromDate = fromDate;
-    if (toDate) opts.toDate = toDate;
-
-    setBusy(true);
-    setStatus(`Starting ${target === 'chess' ? 'Chess.com' : 'Lichess'} scan...`);
-    setProgress(null);
-    void saveCardgenConfig();
-
-    try {
-      if (target === 'chess') {
-        const run = window.autogen?.scanChessCom?.(opts);
-        if (!run) throw new Error('Auto Add is not available in this build.');
-        run.catch((e: any) => { finishScan(); setErr(e?.message || 'Scan failed to start.'); });
-      } else {
-        if (!window.autogen?.scanLichess) {
-          throw new Error('Lichess scanning is not available in this build.');
-        }
-        const run = window.autogen.scanLichess(opts);
-        if (!run) throw new Error('Lichess scan could not start.');
-        run.catch((e: any) => { finishScan(); setErr(e?.message || 'Scan failed to start.'); });
-      }
-    } catch (e: any) {
-      finishScan();
-      setErr(e?.message || 'Failed to start Auto Add.');
-    }
-  };
-
-  const cancelScan = async () => {
-    try { window.autogen?.cancel?.(); } catch {}
-    finishScan('Cancelled.');
   };
 
   const timeHint = () => {
@@ -206,31 +98,6 @@ export default function AutoAddPage() {
     if (fromDate) return `Games on or after ${fromDate} will be scanned.`;
     return `Games up to ${toDate} will be scanned.`;
   };
-
-  useEffect(() => {
-    if (!busy) return;
-    if (progress?.phase === 'done') {
-      finishScan(progress.message || 'Scan complete.');
-      (async () => {
-        try {
-          const arr = await (window as any).cards?.readAll?.();
-          if (arr) replaceCards(arr as any);
-        } catch {}
-      })();
-      return;
-    }
-    if (progress?.phase === 'start' && Math.max(0, Math.floor(progress.total ?? 0)) === 0) {
-      finishScan(progress.message || 'No new games to scan.');
-      return;
-    }
-    const total = Math.max(0, Math.floor(progress?.total ?? 0));
-    const idx = Math.max(0, Math.floor(progress?.index ?? 0));
-    const freshMs = Date.now() - lastProgressAt.current;
-    if (busy && total > 0 && freshMs > 15000 && idx > 0) {
-      // Fallback in case the backend misses a final done event
-      finishScan('Finished (no further updates).');
-    }
-  }, [busy, progress, finishScan]);
 
   return (
     <div className="container">
@@ -242,7 +109,7 @@ export default function AutoAddPage() {
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button className="button secondary" onClick={() => navigate(-1)} title={`Back${backKeys ? ` (${backKeys})` : ''}`}>Back</button>
-            {busy && <button className="button secondary" onClick={cancelScan}>Cancel</button>}
+            {busy && <button className="button secondary" onClick={cancelAutoAddScan} disabled={cancelling}>Cancel</button>}
           </div>
         </div>
 
@@ -310,9 +177,19 @@ export default function AutoAddPage() {
             <div style={{ fontWeight: 700 }}>Auto Add Status</div>
             <div style={{ display: 'flex', gap: 8 }}>
               {!busy && <button className="button secondary" onClick={startScan}>Start</button>}
-              {busy && <button className="button secondary" onClick={cancelScan}>Cancel</button>}
+              {busy && <button className="button secondary" onClick={cancelAutoAddScan} disabled={cancelling}>Cancel</button>}
             </div>
           </div>
+          {(err || error) ? (
+            <div role="alert" style={{ color: 'var(--danger, #ff6b6b)' }}>{err || error}</div>
+          ) : (
+            <div role="status" className="sub">
+              {status}
+              {moveSequence !== null && (
+                <div style={{ overflowWrap: 'anywhere' }}><strong>Move Sequence</strong> {moveSequence || '(start position)'}</div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

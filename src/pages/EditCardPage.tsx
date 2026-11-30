@@ -5,16 +5,6 @@ import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import type { Card } from '../data/types';
 import { fenKey, normalizeCardFens } from '../utils/fen';
 
-declare global {
-  interface Window {
-    cards?: {
-      readOne?: (id: string) => Promise<Card | null>;
-      update?: (card: Card) => Promise<boolean>;
-      create?: (card: Card) => Promise<boolean>;
-    };
-  }
-}
-
 type EvalKind = 'cp' | 'mate';
 
 type Draft = {

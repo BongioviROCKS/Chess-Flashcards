@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { Chess } from 'chess.js';
 import { resolveEnginePath } from './engine-path.js';
 
@@ -71,19 +72,6 @@ const normalizeCardFens = (card) => {
   return next;
 };
 const normalizeCardsArray = (arr) => Array.isArray(arr) ? arr.map(normalizeCardFens) : [];
-
-// Allow the Electron app to cancel an in-flight Stockfish analysis
-let CURRENT_ENGINE = null;
-let CANCEL_REQUESTED = false;
-export function cancelCurrent() {
-  try {
-    CANCEL_REQUESTED = true;
-    if (CURRENT_ENGINE) {
-      try { CURRENT_ENGINE.stdin.end(); } catch {}
-      try { CURRENT_ENGINE.kill(); } catch {}
-    }
-  } catch {}
-}
 
 // ---------- CLI ----------
 function parseArgs(argv) {
@@ -135,7 +123,6 @@ function loadConfig() {
     return def;
   }
 }
-const CFG = loadConfig();
 
 // ---------- Cards I/O ----------
 function loadCardsArray() {
@@ -302,48 +289,38 @@ function uciToSanLine(initialFen, uciMoves) {
   }
   return out;
 }
-async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, resolveOpts = {}) {
+async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, resolveOpts, signal) {
+  signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {
-    if (CANCEL_REQUESTED) {
-      CANCEL_REQUESTED = false;
-      return reject(new Error('cancelled'));
-    }
     const child = startEngine(resolveOpts);
-    CURRENT_ENGINE = child;
+    const output = createInterface({ input: child.stdout });
     const pvMap = new Map(); // multipv -> latest info
     let settled = false;
 
-    const finish = (ok = true) => {
-      if (settled) return; settled = true;
-      try { child.stdin.end(); child.kill(); } catch {}
-      CURRENT_ENGINE = null;
-      const keys = [...pvMap.keys()].sort((a, b) => a - b);
-      if (ok && keys.length) return resolve(keys.map(k => pvMap.get(k)));
-      if (ok) return resolve([]);
-      if (CANCEL_REQUESTED) {
-        CANCEL_REQUESTED = false;
-        return reject(new Error('cancelled'));
-      }
-      return reject(new Error('engine failed'));
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      output.close();
+      try { child.stdin.end(); } catch {}
+      try { child.kill(); } catch {}
+      if (error) reject(error);
+      else resolve([...pvMap.keys()].sort((a, b) => a - b).map(k => pvMap.get(k)));
     };
 
     // Safety timeout to avoid hangs (per-position)
-    const TIMEOUT_MS = 28800000;
-    const timer = setTimeout(() => { finish(true); }, TIMEOUT_MS);
+    const timer = setTimeout(() => finish(), 28800000);
+    const cancel = () => { child.kill(); };
+    signal?.addEventListener('abort', cancel, { once: true });
 
-    child.stdout.on('data', (buf) => {
-      const chunk = String(buf);
-      for (const ln of chunk.split(/\r?\n/)) {
-        if (!ln) continue;
-        if (ln.startsWith('info ') && ln.includes(' pv ')) {
-          const info = parseInfo(ln);
-          if (info.score && info.pv && info.pv.length) {
-            pvMap.set(info.multipv || 1, info);
-          }
-        } else if (ln.startsWith('bestmove')) {
-          clearTimeout(timer);
-          finish(true);
-        }
+    output.on('line', line => {
+      if (signal?.aborted) return;
+      if (line.startsWith('info ') && line.includes(' pv ')) {
+        const info = parseInfo(line);
+        if (info.score && info.pv.length) pvMap.set(info.multipv || 1, info);
+      } else if (line.startsWith('bestmove')) {
+        finish();
       }
     });
 
@@ -355,10 +332,9 @@ async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, reso
       });
     } catch {}
 
-    child.once('error', () => { clearTimeout(timer); finish(false); });
-    // Ensure the promise settles if the engine exits early (e.g., cancelled)
-    try { child.once('close', () => { clearTimeout(timer); finish(false); }); } catch {}
-    try { child.once('exit',  () => { clearTimeout(timer); finish(false); }); } catch {}
+    child.once('error', error => finish(signal?.aborted ? signal.reason : error));
+    child.stdin.on('error', error => { if (!signal?.aborted) finish(error); });
+    child.once('close', () => finish(signal?.aborted ? signal.reason : new Error('Stockfish exited before returning a best move.')));
 
     // Correct MultiPV flow: set via setoption, NOT in "go" command.
     send(child, 'uci');
@@ -433,6 +409,30 @@ function formatEvalDisplay(score) {
   return `${sgn}${shown}`;
 }
 
+function logAnalysisSummary(review, fields, engineMs) {
+  const evaluation = fields.eval;
+  const evalDepth = Number.isFinite(evaluation?.depth) ? ` (depth ${evaluation.depth})` : '';
+  const evalDisplay = `${formatEvalDisplay(evaluation) || '(unavailable)'}${evalDepth}`;
+  const exampleLine = Array.isArray(fields.exampleLine) ? fields.exampleLine : [];
+  console.log(`  Deck: ${review.deckId}`);
+  console.log(`  Review FEN: ${review.fen}`);
+  console.log(`  Depth (move number): ${review.depthMove}`);
+  console.log(`  Parent: ${fields.parent || '(none)'}`);
+  console.log(`  Move Sequence: ${fields.moveSequence || '(start position)'}`);
+  console.log(`  Answer: ${fields.answer}`);
+  console.log(`  Eval (side to move): ${evalDisplay}`);
+  console.log(`  Example line: ${exampleLine.join(' ') || '(none)'}`);
+  const otherAnswers = fields.otherAnswers
+    .map(option => typeof option === 'string' ? option : [option?.move, formatEvalDisplay(option?.eval)].filter(Boolean).join(' '))
+    .filter(Boolean);
+  console.log(`  Other answers: ${otherAnswers.join(', ') || '(none)'}`);
+  console.log(`  Engine time: ${(engineMs / 1000).toFixed(engineMs >= 10000 ? 0 : 1)}s`);
+  if (exampleLine.length) {
+    console.log(`  Options: ${exampleLine[0]} (best)`);
+  }
+  return { moveSequence: fields.moveSequence, answer: fields.answer, evalDisplay };
+}
+
 // ---------- Programmatic API (exported) ----------
 export async function createCard({
   movesSAN = [],
@@ -442,8 +442,11 @@ export async function createCard({
   config = undefined,
   resolveEngine = {},
   duplicateStrategy = 'skip',
+  saveCard = true,
+  signal = undefined,
   tags = undefined
 } = {}) {
+  signal?.throwIfAborted();
   // Build SAN list
   let sans = [];
   if (typeof fen === 'string' && fen.trim()) {
@@ -466,12 +469,12 @@ export async function createCard({
   const { fen: reviewFEN, fenFull: reviewFenFull, deckId, depthMove } = review;
   const reviewFenLoad = reviewFenFull || ensureFullFen(reviewFEN);
 
-  // Load cards and compute path key (duplicate handling occurs after config is loaded)
-  const arr = loadCardsArray();
+  let arr = saveCard ? loadCardsArray() : [];
   const pathKey = sans.join(' ');
+  const findDuplicate = cards => cards.find(c => c?.fields?.moveSequence === pathKey && c?.deck === deckId);
 
   // Stockfish config
-  const baseCfg = CFG;
+  const baseCfg = loadConfig();
   const runCfg = {
     otherAnswersAcceptance: Number((config && config.otherAnswersAcceptance) ?? baseCfg.otherAnswersAcceptance),
     maxOtherAnswerCount:   Number((config && config.maxOtherAnswerCount)   ?? baseCfg.maxOtherAnswerCount),
@@ -487,7 +490,7 @@ export async function createCard({
   // Duplicate handling (by exact move sequence for this deck)
   console.log(`[make-card] createCard: deck=${deckId} pathKey='${pathKey}' dupStrategy='${duplicateStrategy}'`);
   let overwriteId = null;
-  const dupPath = arr.find(c => c?.fields?.moveSequence === pathKey && c?.deck === deckId);
+  const dupPath = findDuplicate(arr);
   if (dupPath) {
     const mode = String(duplicateStrategy || 'skip');
     if (mode === 'skip') {
@@ -506,7 +509,8 @@ export async function createCard({
 
   // Transposition-aware; run engine only if needed or forced
   const key4 = fenKey4(reviewFEN);
-  const sameFenCards = arr.filter(c => c?.deck === deckId && fenKey4(c?.fields?.fen) === key4);
+  const findSameFenCards = cards => cards.filter(c => c?.deck === deckId && fenKey4(c?.fields?.fen) === key4);
+  let sameFenCards = findSameFenCards(arr);
   const forceEntry = OVR[key4] ?? OVR[reviewFEN];
   const forcedSAN = (typeof forceEntry === 'string') ? String(forceEntry) : (forceEntry && typeof forceEntry === 'object' ? String(forceEntry.move || '') : undefined);
   let infos = [];
@@ -514,8 +518,18 @@ export async function createCard({
   const shouldRunEngine = !!overwriteId || !sameFenCards.length || !!forcedSAN;
   if (shouldRunEngine) {
     const t0 = Date.now();
-    infos = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv }, resolveEngine);
+    infos = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv }, resolveEngine, signal);
+    signal?.throwIfAborted();
     engineMs = Date.now() - t0;
+    if (saveCard) {
+      // The deck may have changed in Collection or another workflow while the engine was running.
+      arr = loadCardsArray();
+      sameFenCards = findSameFenCards(arr);
+      const duplicate = findDuplicate(arr);
+      if (duplicate && duplicateStrategy !== 'overwrite' && duplicateStrategy !== 'keep-both') {
+        return { ok: true, skipped: true, deckId, existingId: duplicate.id };
+      }
+    }
     if (!infos.length && !sameFenCards.length && !forcedSAN && !overwriteId) {
       // If this is not an overwrite and we have no anchor and no forced answer, treat as failure
       throw new Error('Engine returned no PVs.');
@@ -621,6 +635,12 @@ export async function createCard({
 
   // Example line = best PV (as SAN)
   const exampleLine = bestSanLine || [];
+
+  if (!saveCard) {
+    console.log('[make-card] Analysis complete.');
+    const summary = logAnalysisSummary(review, { moveSequence: pathKey, answer: bestAnswerSAN, eval: bestEval, exampleLine, otherAnswers: others }, engineMs);
+    return { ok: true, deckId, summary, message: 'Analysis complete. Results are in the terminal.' };
+  }
 
   // Answer FEN (apply best move)
   let answerFen;
@@ -770,35 +790,9 @@ export async function createCard({
 
   // Console output summary
   console.log(`${overwriteId ? '[make-card] Overwrote card' : '[make-card] Added card'} ${id} to ${path.relative(ROOT, CARDS_PATH)}`);
-  console.log(`  Deck: ${deckId}`);
-  console.log(`  Review FEN: ${reviewFEN}`);
-  console.log(`  Depth (move number): ${depthMove}`);
-  console.log(`  Parent: ${parentId || '(none)'}`);
-  console.log(`  Answer: ${card.fields.answer}`);
-  console.log(`  Example line: ${exampleLine.join(' ') || '(none)'}`);
-  try {
-    const othersOut = (Array.isArray(others) && others.length)
-      ? others.map(o => {
-          if (typeof o === 'string') return o;
-          const mv = o?.move || '';
-          const ev = o?.eval ? ` ${formatEvalDisplay(o.eval)}` : '';
-          return `${mv}${ev}`.trim();
-        }).join(', ')
-      : '(none)';
-    console.log(`  Other answers: ${othersOut}`);
-  } catch {
-    console.log(`  Other answers: (unavailable)`);
-  }
-  try {
-    const secs = (engineMs / 1000).toFixed(engineMs >= 10000 ? 0 : 1);
-    console.log(`  Engine time: ${secs}s`);
-  } catch {}
+  const summary = logAnalysisSummary(review, card.fields, engineMs);
 
-  if (Array.isArray(exampleLine) && exampleLine.length) {
-    console.log(`  Options: ${exampleLine[0]} (best)`);
-  }
-
-  return { ok: true, id, deckId };
+  return { ok: true, id, deckId, summary };
 }
 
 // ---------- CLI runner ----------

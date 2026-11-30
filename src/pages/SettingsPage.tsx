@@ -18,14 +18,6 @@ type CardgenConfig = {
 const STOCKFISH_THREADS = 1;
 const STOCKFISH_HASH_MB = 1024;
 
-declare global {
-  interface Window {
-    cardgen?: {
-      saveConfig: (cfg: CardgenConfig) => Promise<boolean>;
-    };
-  }
-}
-
 export default function SettingsPage() {
   const navigate = useNavigate();
   const location = useLocation();

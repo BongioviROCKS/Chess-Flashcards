@@ -1,20 +1,14 @@
-add togglable feature to select correct answer on first review
+add feature to decide card creation criteria
+    for example, i will prefer "must have seen 2 unique children each twice before learning/creating either child"
+add togglable feature to select/decide correct answer on first review
 add missed opportunities (as a tag?)
     cards with a high eval, near zero eval parent, and no children
     make the thresholds customizable (0.5,1 or 1,1.5, etc)
-Manual add:
-    allow queueing of card creation
-    allow input to be crafted via board UI
 Fix Auto Add to be able to move onto the next game after an incorrect move is played
     Also ensure that it listens to the forced answers?
 Add more settings/filter to Auto Add page
     add feature to analyze games before auto-add and get player preferences
     limiting to specific openings
-add feature to just think (don't add) on manual stockfish assisted add
-    also add better error details on Ivalid PGN on manual stockfish assisted add
-    add eval to final terminal output
-convert the current pasted moves/pgn/fen to the others on type change
-add feature to think (just for the sake of card completion) on full manual add
 add ability to duplicate a card in collection view
 add ability for user to actually make the move on the board on review
     should more easily store wrong answers for recommended improvements to memorization
@@ -22,7 +16,7 @@ add ability to navigate board to set moves to create card
 create a "practice mode" for the users to manually navigate lines (using combination of master database and active stockfish)
 if best move is a point better than the next after 20 depth, assume it to be better and stop thinking (togglable)
 assign cards to opening decks correctly on creation
-stockfish assisted manual add using PGN does not work (test FEN too)
+stockfish assisted manual add using PGN does not work?
 On Forced answer page, fix Remove display and drop down display
 Remove description column from settings page (because hover hints exist)
 add a field to track sibling answers; sibling card should minimize differences

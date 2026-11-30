@@ -1,12 +1,15 @@
 // src/pages/ManualAddPage.tsx
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useBackKeybind } from '../hooks/useBackKeybind';
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import { useSettings } from '../state/settings';
 import type { Card } from '../data/types';
-import { Chess } from 'chess.js';
-import { fenKey, normalizeCardFens } from '../utils/fen';
+import { Chess, type Move } from 'chess.js';
+import BoardMoveInput from '../components/BoardMoveInput';
+import { START_FEN, fenKey, normalizeCardFens } from '../utils/fen';
+import { cancelStockfishJob, enqueueStockfishJob, resolveStockfishDuplicate, STOCKFISH_STATUS, useStockfishQueue } from '../state/stockfishQueue';
+import { getAddConflict, reserveAdd } from '../state/addActivity';
 
 type EvalKind = 'cp' | 'mate';
 
@@ -42,40 +45,8 @@ function lineToTags(s: string): string[] {
   return s.split(',').map(t => t.trim()).filter(Boolean);
 }
 
-type CardgenConfig = {
-  otherAnswersAcceptance: number;
-  maxOtherAnswerCount: number;
-  depth: number;
-  threads: number;
-  hash: number;
-};
-
 const STOCKFISH_THREADS = 1;
 const STOCKFISH_HASH_MB = 1024;
-
-type CardgenBridge = {
-  saveConfig?: (cfg: CardgenConfig) => Promise<boolean>;
-  makeCard?: (args: {
-    // IMPORTANT: programmatic API prefers movesSAN (string[])
-    movesSAN?: string[];
-    // PGN or FEN are also valid
-    pgn?: string;
-    fen?: string;
-    // (legacy/bridge calls sometimes send moves as a string; our code converts)
-    moves?: string;
-    config?: CardgenConfig;
-    tags?: string[];
-    duplicateStrategy?: 'skip' | 'overwrite' | 'prompt' | 'keep-both';
-  }) => Promise<{ ok: boolean; message?: string; id?: string; deckId?: string; skipped?: boolean; existingId?: string }>;
-};
-type CardsBridge = {
-  readAll?: () => Promise<Card[]>;
-  readOne?: (id: string) => Promise<Card | null>;
-  update?: (card: Card) => Promise<boolean>;
-  create?: (card: Card) => Promise<boolean>;
-};
-const getCardgen = (): CardgenBridge | undefined => (window as any).cardgen as CardgenBridge | undefined;
-const getCards   = (): CardsBridge   | undefined => (window as any).cards   as CardsBridge   | undefined;
 
 const LABEL_COL = 200;
 const contentShellStyle: React.CSSProperties = { width: '100%', maxWidth: 'none', margin: '0 auto' };
@@ -101,77 +72,90 @@ const withArchiveTag = (tags?: string[]) => {
   return Array.from(set);
 };
 
-type SanParseResult = { ok: boolean; sans: string[]; fen?: string; reason?: string };
+function describeExistingCard(card: Card) {
+  const { moveSequence, fen, answer, otherAnswers, eval: evaluation, creationCriteria } = card.fields;
+  return creationCriteria || {
+    fallback: true,
+    fieldsSummary: { moveSequence, fen, answer, otherAnswers, eval: evaluation },
+  };
+}
+
+type InputKind = 'moves' | 'pgn' | 'board';
+type StockfishInput =
+  | { kind: 'moves' | 'pgn'; text: string }
+  | { kind: 'board'; line: Move[] };
+type SanParseResult = { ok: true; chess: Chess } | { ok: false; reason: string };
+const INPUT_LABELS = { moves: 'Moves', pgn: 'PGN', board: 'Board' };
 const MOVES_HINT = 'Enter moves in SAN separated by spaces (e.g., "e4 e5 Nf3").';
 const PGN_HINT = 'Enter a PGN such as "1. e4 e5 2. Nf3 Nc6".';
 
-function stripPgnToSans(raw: string): string[] {
-  const cleaned = String(raw || '')
-    .replace(/^\s*\[[^\]]*]\s*$/gm, '')
-    .replace(/;[^\n\r]*/g, '')
-    .replace(/\{[^}]*}/g, '')
-    .replace(/\([^)]*\)/g, '')
-    .replace(/\$\d+/g, '')
-    .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, '')
-    .replace(/\d+\.(\.\.)?/g, ' ')
-    .trim();
-  return cleaned.split(/\s+/).map(t => t.trim()).filter(Boolean);
-}
-
-function validateSansSequence(list: string[]): SanParseResult {
-  const c = new Chess();
-  for (let i = 0; i < list.length; i++) {
-    const token = list[i];
-    const mv = c.move(token);
-    if (!mv) {
-      return { ok: false, sans: [], reason: `Move ${i + 1} is invalid SAN: "${token}". ${MOVES_HINT}` };
-    }
-  }
-  return { ok: true, sans: c.history(), fen: c.fen() };
-}
-
 function parseMovesInput(raw: string): SanParseResult {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return { ok: false, sans: [], reason: MOVES_HINT };
+  if (/^(?:\[|\d+\.)/.test(trimmed)) return parsePgnInput(raw);
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+  if (!tokens.length) {
+    return { ok: false, reason: MOVES_HINT };
   }
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
-  return validateSansSequence(tokens);
+  const chess = new Chess();
+  for (const token of tokens) {
+    try {
+      chess.move(token);
+    } catch {
+      return { ok: false, reason: `Invalid move "${token}" at move ${describeMove(chess)}. ${MOVES_HINT}` };
+    }
+  }
+  return { ok: true, chess };
 }
 
-function normalizePgnSpacing(raw: string): string {
-  return String(raw || '').replace(/\s+/g, ' ').trim();
+function describeMove(chess: Chess): string {
+  return `${chess.moveNumber()} (${chess.turn() === 'w' ? 'White' : 'Black'})`;
 }
 
-function trimToFirstMove(pgn: string): string {
-  const s = normalizePgnSpacing(pgn);
-  const idx = s.search(/\b1\.(\.{0,2})?/);
-  if (idx === -1) return s;
-  return s.slice(idx).trim();
+function formatPgn(line: Move[]): string {
+  if (!line.length) return '';
+  const movetext = line.map((move, index) =>
+    index % 2 === 0 ? `${index / 2 + 1}. ${move.san}` : move.san,
+  );
+  return `${movetext.join(' ')} *`;
 }
 
 function parsePgnInput(raw: string): SanParseResult {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { ok: false, sans: [], reason: PGN_HINT };
+  if (!raw.trim()) {
+    return { ok: false, reason: PGN_HINT };
   }
-  const normalized = trimmed.replace(/\r\n/g, '\n');
   const chess = new Chess();
   try {
-    const loaded = chess.loadPgn(normalized, { sloppy: true });
-    if (loaded) {
-      return { ok: true, sans: chess.history(), fen: chess.fen() };
+    chess.loadPgn(raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+  } catch (error) {
+    const parserError = error as Error & { location?: { start?: { line: number; column: number } } };
+    const location = parserError.location?.start;
+    if (location) {
+      return { ok: false, reason: `Invalid PGN at line ${location.line}, column ${location.column}: ${parserError.message}` };
     }
-  } catch {}
-
-  // Fallback: strip headers/comments/move numbers, then validate the SAN list
-  const fallbackSans = stripPgnToSans(normalized);
-  if (!fallbackSans.length) {
-    return { ok: false, sans: [], reason: 'PGN contains no moves to parse.' };
+    const move = /^Invalid move in PGN: (.*)$/.exec(parserError.message)?.[1];
+    if (move) {
+      return { ok: false, reason: `Invalid PGN at move ${describeMove(chess)}: "${move}" is illegal in this position.` };
+    }
+    return { ok: false, reason: `Invalid PGN: ${parserError.message}` };
   }
-  const checked = validateSansSequence(fallbackSans);
-  if (checked.ok) return checked;
-  return { ok: false, sans: [], reason: checked.reason || 'Could not parse PGN. Double-check the moves.' };
+
+  const headers = Object.entries(chess.getHeaders());
+  const [, startFen] = headers.find(([name]) => name.toLowerCase() === 'fen') ?? [];
+  if (startFen && new Chess(startFen).fen() !== START_FEN) {
+    return { ok: false, reason: 'Stockfish Assisted requires a PGN that starts from the standard chess position. This PGN uses a custom FEN.' };
+  }
+  if (!chess.history().length) {
+    return { ok: false, reason: `Invalid PGN: No moves found. ${PGN_HINT}` };
+  }
+  return { ok: true, chess };
+}
+
+function readMoveLine(input: StockfishInput, allowEmptyText = false):
+  { ok: true; line: Move[] } | { ok: false; reason: string } {
+  if (input.kind === 'board') return { ok: true, line: input.line };
+  if (allowEmptyText && !input.text.trim()) return { ok: true, line: [] };
+  const parsed = input.kind === 'moves' ? parseMovesInput(input.text) : parsePgnInput(input.text);
+  return parsed.ok ? { ok: true, line: parsed.chess.history({ verbose: true }) } : parsed;
 }
 
 export default function ManualAddPage() {
@@ -185,35 +169,38 @@ export default function ManualAddPage() {
   const [mode, setMode] = useState<'stockfish' | 'full'>('stockfish');
 
   // --- Stockfish Assisted ---
-  const [inputKind, setInputKind] = useState<'moves' | 'pgn'>('moves');
-  const [moves, setMoves] = useState('');
-  const [pgn, setPgn] = useState('');
+  const [input, setInput] = useState<StockfishInput>({ kind: 'moves', text: '' });
+  const [addCard, setAddCard] = useState(true);
 
   const [acc, setAcc] = useState<number>(Number(settings.otherAnswersAcceptance ?? 0.2));
   const [moac, setMoac] = useState<number>(Number(settings.maxOtherAnswerCount ?? 4));
   const [depth, setDepth] = useState<number>(Number(settings.stockfishDepth ?? 25));
 
-  const [sfBusy, setSfBusy] = useState(false);
-  const [sfMsg, setSfMsg] = useState<string>('');
+  const { active, waiting, results } = useStockfishQueue();
   const [err, setErr] = useState<string | null>(null);
 
   // Duplicate-prompt state + UX
-  const [dupPrompt, setDupPrompt] = useState<null | {
-    mode: 'stockfish' | 'full';
-    existingCardId: string;
-    existingCard?: Card;
+  const [manualDupPrompt, setManualDupPrompt] = useState<null | {
+    existingCard: Card;
     existingDetails: any;
     candidateDetails: any;
-    // For stockfish overwrite
-    payload?: any;
-    keepBothPayload?: any;
-    // For full overwrite
-    newCard?: Card;
-    candidateCard?: Card;
+    newCard: Card;
+    candidateCard: Card;
   }>(null);
+  const stockfishDuplicate = active?.existingCard;
+  const activeConfig = active?.job.args.config;
+  const dupPrompt = manualDupPrompt ?? (stockfishDuplicate ? {
+    existingDetails: describeExistingCard(stockfishDuplicate),
+    candidateDetails: {
+      input: { movesSAN: active.job.args.movesSAN, pgn: active.job.args.pgn || '', fen: active.job.reviewFen },
+      configUsed: { ...activeConfig, multipv: 1 + Math.max(0, activeConfig?.maxOtherAnswerCount ?? 0) },
+    },
+  } : null);
   const [dupKeepMenuOpen, setDupKeepMenuOpen] = useState(false);
   const dupKeepMenuRef = useRef<HTMLDivElement | null>(null);
-  const [dupWorking, setDupWorking] = useState(false);
+  const [manualDupWorking, setManualDupWorking] = useState(false);
+  const dupWorking = manualDupPrompt ? manualDupWorking : !!stockfishDuplicate && active.phase !== 'duplicate';
+  const showDuplicate = !!dupPrompt;
   const [dupErr, setDupErr] = useState<string | null>(null);
   useEffect(() => {
     if (!dupKeepMenuOpen) return;
@@ -233,7 +220,7 @@ export default function ManualAddPage() {
       window.removeEventListener('keydown', handleKey);
     };
   }, [dupKeepMenuOpen]);
-  useEffect(() => { if (!dupPrompt) setDupKeepMenuOpen(false); }, [dupPrompt]);
+  useEffect(() => { if (!showDuplicate) setDupKeepMenuOpen(false); }, [showDuplicate]);
 
   // --- Full Manual Add ---
   const blankManual: ManualDraft = useMemo(
@@ -263,54 +250,41 @@ export default function ManualAddPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  const handleInputKindChange = (next: 'moves' | 'pgn') => {
-    if (next === inputKind) return;
+  function updateInput(next: StockfishInput) {
+    setInput(next);
     setErr(null);
-    setSfMsg('');
-    if (next === 'pgn') {
-      const src = moves.trim();
-      if (src) {
-        const parsedMoves = parseMovesInput(src);
-        if (parsedMoves.ok) {
-          const c = new Chess();
-          for (const san of parsedMoves.sans) c.move(san);
-          const generated = c.pgn({ maxWidth: 0, newline: ' ' });
-          const cleaned = trimToFirstMove(generated || parsedMoves.sans.join(' '));
-          setPgn(cleaned);
-        } else {
-          setPgn(trimToFirstMove(src)); // copy as-is if we cannot improve
-        }
-      }
-    } else {
-      const src = pgn.trim();
-      if (src) {
-        const parsedPgn = parsePgnInput(src);
-        if (parsedPgn.ok) {
-          setMoves(parsedPgn.sans.join(' '));
-        } else {
-          setMoves(src); // copy as-is if we cannot improve
-        }
-      }
-    }
-    setInputKind(next);
-  };
+  }
 
-  // Ctrl+S to Create (both modes)
+  function handleInputKindChange(next: InputKind) {
+    if (next === input.kind) return;
+    const parsed = readMoveLine(input, true);
+    if (!parsed.ok) {
+      setErr(`Could not convert ${INPUT_LABELS[input.kind]} to ${INPUT_LABELS[next]}. ${parsed.reason}`);
+      return;
+    }
+
+    const { line } = parsed;
+    if (next === 'board') updateInput({ kind: next, line });
+    else updateInput({ kind: next, text: next === 'pgn' ? formatPgn(line) : line.map(move => move.san).join(' ') });
+  }
+
+  // Ctrl+S runs the current action.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       if (e.key?.toLowerCase() === 's') {
         e.preventDefault();
-        if (mode === 'stockfish' && !sfBusy) {
-          void runStockfish();
-        } else if (mode === 'full' && !saving) {
+        if (showDuplicate || saving) return;
+        if (mode === 'stockfish') {
+          queueStockfish();
+        } else {
           void handleManualSave();
         }
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true } as any);
-  }, [mode, sfBusy, saving, moves, pgn, acc, moac, depth, draft]);
+  }, [mode, saving, input, addCard, acc, moac, depth, draft, showDuplicate]);
 
   const goBack = () => navigate(-1);
 
@@ -351,163 +325,42 @@ export default function ManualAddPage() {
     setDepth(clampInt(Number.isFinite(v) ? v : depth, 1, 99));
   };
 
-  function computeReviewFromInput(): { ok: boolean; reason?: string; sans: string[]; reviewFEN: string; deckId: string; pathKey: string } {
-    try {
-      const parsed = inputKind === 'moves' ? parseMovesInput(moves) : parsePgnInput(pgn);
-      if (!parsed.ok) {
-        return { ok: false, reason: parsed.reason, sans: [], reviewFEN: '', deckId: 'white-other', pathKey: '' } as any;
-      }
-      const fenFull = parsed.fen ?? (() => {
-        const c = new Chess();
-        for (const san of parsed.sans) c.move(san);
-        return c.fen();
-      })();
-      const reviewFen = fenKey(fenFull);
-      const deckId = (reviewFen.split(' ')[1] === 'w') ? 'white-other' : 'black-other';
-      const pathKey = parsed.sans.join(' ');
-      return { ok: true, sans: parsed.sans, reviewFEN: reviewFen, deckId, pathKey } as any;
-    } catch (e: any) {
-      return { ok: false, reason: e?.message || 'Invalid input', sans: [], reviewFEN: '', deckId: 'white-other', pathKey: '' } as any;
-    }
-  }
-
-  /** Build args for cardgen.makeCard(). Always include the move sequence when available. */
-  function buildCardgenArgsForInput(
-    inputKind: 'moves' | 'pgn',
-    review: { sans: string[] },
-    opts: {
-      duplicateStrategy: 'skip' | 'overwrite' | 'prompt' | 'keep-both',
-      acc: number,
-      moac: number,
-      depth: number,
-      pgn: string,
-      tags?: string[],
-    }
-  ) {
-    const base = {
-      config: {
-        otherAnswersAcceptance: opts.acc,
-        maxOtherAnswerCount: opts.moac,
-        depth: opts.depth,
-        threads: STOCKFISH_THREADS,
-        hash: STOCKFISH_HASH_MB,
-      },
-      duplicateStrategy: opts.duplicateStrategy,
-      ...(opts.tags ? { tags: opts.tags } : {}),
-    } as any;
-
-    // For moves/PGN: include BOTH the array and a string version of the SAN sequence.
-    const sanList = review.sans || [];
-    const movesStr = sanList.join(' ');
-    const seq = { movesSAN: sanList, moves: movesStr };
-
-    if (inputKind === 'pgn') {
-      return { ...base, ...seq, pgn: opts.pgn.trim() };
-    }
-    // inputKind === 'moves'
-    return { ...base, ...seq };
-  }
-
-  async function runStockfish() {
-    setSfMsg('');
+  function queueStockfish() {
     setErr(null);
     setSaved(false);
+    const conflict = getAddConflict('manual');
+    if (conflict) { setErr(conflict); return; }
 
-    const movesTrim = moves.trim();
-    const pgnTrim = pgn.trim();
-    if (inputKind === 'moves' && !movesTrim) { setErr(MOVES_HINT); return; }
-    if (inputKind === 'pgn' && !pgnTrim) { setErr(PGN_HINT); return; }
-    if (!movesTrim && !pgnTrim) { setErr('Enter Moves or PGN.'); return; }
+    const review = readMoveLine(input);
+    if (!review.ok) { setErr(review.reason); return; }
+    const { line } = review;
+    const sans = line.map(move => move.san);
+    const fen = line[line.length - 1]?.after ?? START_FEN;
 
-    const review = computeReviewFromInput();
-    if (!review.ok) { setErr(review.reason || 'Invalid input'); return; }
-
-    const cardsApi = getCards();
-    if (!cardsApi?.readAll) { setErr('Backend not available: window.cards.readAll missing.'); return; }
-
-    const arr = await cardsApi.readAll?.();
-    const dup = Array.isArray(arr)
-      ? arr.find(c => c?.deck === review.deckId && (c?.fields?.moveSequence || '') === review.pathKey)
-      : undefined;
-
-    const argsSkip = buildCardgenArgsForInput(inputKind, review, {
-      duplicateStrategy: 'skip',
-      acc, moac, depth,
-      pgn,
-    });
-
-    const argsOverwrite = buildCardgenArgsForInput(inputKind, review, {
-      duplicateStrategy: 'overwrite',
-      acc, moac, depth,
-      pgn,
-    });
-
-    const argsKeepBoth = buildCardgenArgsForInput(inputKind, review, {
-      duplicateStrategy: 'keep-both',
-      acc, moac, depth,
-      pgn,
-    });
-
-    if (dup) {
-      // Show prompt with an overwrite payload that already includes the move sequence.
-      const existingDetails = dup?.fields?.creationCriteria || {
-        fallback: true,
-        fieldsSummary: {
-          moveSequence: dup?.fields?.moveSequence,
-          fen: dup?.fields?.fen,
-          answer: dup?.fields?.answer,
-          otherAnswers: dup?.fields?.otherAnswers,
-          eval: dup?.fields?.eval,
-        },
-      };
-      const candidateDetails = {
-        input: { movesSAN: review.sans.slice(), pgn: (pgn || ''), fen: review.reviewFEN },
-        configUsed: { otherAnswersAcceptance: acc, maxOtherAnswerCount: moac, depth, threads: STOCKFISH_THREADS, hash: STOCKFISH_HASH_MB, multipv: 1 + Math.max(0, moac) },
-      };
-      setDupErr(null);
-      setDupPrompt({
-        mode: 'stockfish',
-        existingCardId: dup.id,
-        existingCard: dup,
-        existingDetails,
-        candidateDetails,
-        payload: argsOverwrite,
-        keepBothPayload: argsKeepBoth,
-      });
-      return;
-    }
-
-    const cardgen = getCardgen();
-    if (!cardgen?.makeCard) {
+    if (!window.cardgen?.makeCard) {
       setErr('Backend not available: window.cardgen.makeCard missing.');
       return;
     }
 
-    setSfBusy(true);
-    try {
-      const res = await cardgen.makeCard(argsSkip);
-      if (!res?.ok) {
-        const msg = String(res?.message || '').toLowerCase();
-        if (msg.includes('cancel')) setSfMsg('Cancelled');
-        else setErr(res?.message || 'Failed to create card.');
-      }
-      else setSfMsg(res.message || 'Created.');
-    } catch (e: any) {
-      const m = String(e?.message || '').toLowerCase();
-      if (m.includes('cancel')) setSfMsg('Cancelled');
-      else setErr(e?.message || 'Failed to create card.');
-    } finally {
-      setSfBusy(false);
-    }
+    const queued = enqueueStockfishJob({
+      moveSequence: sans.join(' '),
+      reviewFen: fenKey(fen),
+      args: {
+        movesSAN: sans,
+        ...(input.kind === 'pgn' ? { pgn: input.text.trim() } : {}),
+        saveCard: addCard,
+        duplicateStrategy: 'skip',
+        config: {
+          otherAnswersAcceptance: acc,
+          maxOtherAnswerCount: moac,
+          depth,
+          threads: STOCKFISH_THREADS,
+          hash: STOCKFISH_HASH_MB,
+        },
+      },
+    });
+    if (!queued) setErr(getAddConflict('manual'));
   }
-
-  const cancelStockfish = useCallback(() => {
-    try { (window as any).cardgen?.cancel?.(); } catch {}
-    setErr(null);
-    setSfMsg('Cancelled');
-    setSfBusy(false);
-    setDupWorking(false);
-  }, []);
 
   const setRoot = (patch: Partial<ManualDraft>) => {
     setDraft(prev => ({ ...prev, ...patch }));
@@ -521,6 +374,8 @@ export default function ManualAddPage() {
   async function handleManualSave() {
     setErr(null);
     setSaved(false);
+    const conflict = getAddConflict('manual');
+    if (conflict) { setErr(conflict); return; }
 
     const depthNum = (() => {
       const raw = (draft.fields.depth ?? '').trim();
@@ -555,46 +410,32 @@ export default function ManualAddPage() {
       ...(draft.due === '' ? {} : { due: draft.due as any }),
     };
 
-    const cardsApi = getCards();
+    const cardsApi = window.cards;
     if (!cardsApi?.create) {
       setErr('Backend not available: window.cards.create missing.');
       return;
     }
-    // Duplicate detection for Full Manual Add (by deck + moveSequence)
+    const release = reserveAdd('manual');
+    if (!release) { setErr(getAddConflict('manual')); return; }
+    setSaving(true);
     try {
-      const arr = await (getCards()?.readAll?.() || Promise.resolve([]));
+      const arr = await cardsApi.readAll?.().catch(() => []);
       const dup = Array.isArray(arr) ? arr.find(c => c?.deck === card.deck && (c?.fields?.moveSequence || '') === (card.fields.moveSequence || '')) : undefined;
       if (dup) {
-        const existingDetails = dup?.fields?.creationCriteria || {
-          fallback: true,
-          fieldsSummary: {
-            moveSequence: dup?.fields?.moveSequence,
-            fen: dup?.fields?.fen,
-            answer: dup?.fields?.answer,
-            otherAnswers: dup?.fields?.otherAnswers,
-            eval: dup?.fields?.eval,
-          },
-        };
         const candidateDetails = {
           input: { manual: true },
           fieldsSummary: card.fields,
         };
         setDupErr(null);
-        setDupPrompt({
-          mode: 'full',
-          existingCardId: dup.id,
+        setManualDupPrompt({
           existingCard: dup,
-          existingDetails,
+          existingDetails: describeExistingCard(dup),
           candidateDetails,
           newCard: { ...card, id: dup.id, fields: { ...card.fields } },
           candidateCard: { ...card, fields: { ...card.fields } },
         });
         return; // wait for user choice
       }
-    } catch {}
-
-    setSaving(true);
-    try {
       const ok = await cardsApi.create(normalizeCardFens(card));
       if (!ok) throw new Error('Write failed');
       setSaved(true);
@@ -602,160 +443,74 @@ export default function ManualAddPage() {
     } catch (e: any) {
       setErr(e?.message || 'Failed to save card');
     } finally {
+      release();
       setSaving(false);
     }
   }
 
-  const handleKeepBoth = useCallback(async (archiveTarget: 'existing' | 'new') => {
-    if (!dupPrompt) return;
-    setDupErr(null);
-    setDupWorking(true);
+  function dismissDuplicate() {
     setDupKeepMenuOpen(false);
-    try {
-      if (dupPrompt.mode === 'stockfish') {
-        const cardgen = getCardgen();
-        if (!cardgen?.makeCard) {
-          setDupErr('Backend not available: window.cardgen.makeCard missing.');
-          return;
-        }
-        const payloadBase = dupPrompt.keepBothPayload || dupPrompt.payload;
-        if (!payloadBase) {
-          setDupErr('Missing payload for duplicate creation.');
-          return;
-        }
-        const payload = { ...payloadBase };
-        payload.duplicateStrategy = 'keep-both';
-        if (archiveTarget === 'new') {
-          payload.tags = withArchiveTag(payload.tags);
-        }
-        setSfBusy(true);
-        const res = await cardgen.makeCard(payload);
-        if (!res?.ok || res?.skipped) {
-          const msg = String(res?.message || '').toLowerCase();
-          if (msg.includes('cancel')) setDupErr('Cancelled');
-          else setDupErr(res?.message || 'Failed to create duplicate card.');
-          return;
-        }
-        if (archiveTarget === 'existing' && dupPrompt.existingCard) {
-          const cardsApi = getCards();
-          if (!cardsApi?.update) {
-            setDupErr('Backend not available: window.cards.update missing.');
-            return;
-          }
-          const archivedExisting: Card = {
-            ...dupPrompt.existingCard,
-            tags: withArchiveTag(dupPrompt.existingCard.tags),
-            fields: { ...dupPrompt.existingCard.fields },
-          };
-          const okArchive = await cardsApi.update(archivedExisting);
-          if (!okArchive) {
-            setDupErr('Created new card but failed to archive existing.');
-            return;
-          }
-        }
-        setSfMsg(res.message || 'Created.');
-        setDupPrompt(null);
-      } else {
-        const cardsApi = getCards();
-        if (!cardsApi?.create) {
-          setDupErr('Backend not available: window.cards.create missing.');
-          return;
-        }
-        const candidate = dupPrompt.candidateCard;
-        if (!candidate) {
-          setDupErr('Missing card details for duplicate.');
-          return;
-        }
-        const newCard: Card = {
-          ...candidate,
-          id: candidate.id || newId(),
-          tags: archiveTarget === 'new' ? withArchiveTag(candidate.tags) : (Array.isArray(candidate.tags) ? [...candidate.tags] : []),
-          fields: { ...candidate.fields },
-        };
-        const okCreate = await cardsApi.create(newCard);
-        if (!okCreate) {
-          setDupErr('Failed to create duplicate card.');
-          return;
-        }
-        if (archiveTarget === 'existing' && dupPrompt.existingCard) {
-          if (!cardsApi.update) {
-            setDupErr('Backend not available: window.cards.update missing.');
-            return;
-          }
-          const archivedExisting: Card = {
-            ...dupPrompt.existingCard,
-            tags: withArchiveTag(dupPrompt.existingCard.tags),
-            fields: { ...dupPrompt.existingCard.fields },
-          };
-          const okArchive = await cardsApi.update(archivedExisting);
-          if (!okArchive) {
-            setDupErr('Created new card but failed to archive existing.');
-            return;
-          }
-        }
-        setSaved(true);
-        setRoot({ id: newId() });
-        setDupPrompt(null);
-      }
-    } catch (e: any) {
-      setDupErr(e?.message || 'Failed to keep both cards.');
-    } finally {
-      setSfBusy(false);
-      setSaving(false);
-      setDupWorking(false);
-    }
-  }, [dupPrompt]);
+    if (manualDupPrompt) setManualDupPrompt(null);
+    else resolveStockfishDuplicate('skip');
+  }
 
-  // Stable handler for the overwrite button (prevents any inline/hoisting oddities)
-  const confirmOverwrite = useCallback(async () => {
-    if (!dupPrompt) return;
-    setDupErr(null);
-    setDupWorking(true);
-    try {
-      if (dupPrompt.mode === 'stockfish') {
-        const cardgen = getCardgen();
-        if (!cardgen?.makeCard) {
-          setDupErr('Backend not available: window.cardgen.makeCard missing.');
-          return;
-        }
-        setSfBusy(true);
-        // no-op
-        const res = await cardgen.makeCard(dupPrompt.payload);
-        if (!res?.ok) {
-          const msg = String(res?.message || '').toLowerCase();
-          if (msg.includes('cancel')) setDupErr('Cancelled');
-          else setDupErr(res?.message || 'Failed to overwrite.');
-          return;
-        }
-        setSfMsg(res.message || 'Overwrote card.');
-        setDupPrompt(null);
-      } else {
-        const cardsApi = getCards();
-        if (!cardsApi?.update) {
-          setDupErr('Backend not available: window.cards.update missing.');
-          return;
-        }
-        setSaving(true);
-        // no-op
-        const ok = await cardsApi.update(dupPrompt.newCard!);
-        if (!ok) {
-          setDupErr('Failed to overwrite card.');
-          return;
-        }
-        setSaved(true);
-        setRoot({ id: newId() });
-        setDupPrompt(null);
-      }
-    } catch (e: any) {
-      const m = String(e?.message || '').toLowerCase();
-      if (m.includes('cancel')) setDupErr('Cancelled');
-      else setDupErr(e?.message || 'Unexpected error while overwriting.');
-    } finally {
-      setSfBusy(false);
-      setSaving(false);
-      setDupWorking(false);
+  async function handleKeepBoth(archiveTarget: 'existing' | 'new') {
+    setDupKeepMenuOpen(false);
+    if (!manualDupPrompt) {
+      resolveStockfishDuplicate(archiveTarget === 'existing' ? 'archive-existing' : 'archive-new');
+      return;
     }
-  }, [dupPrompt]);
+    const release = reserveAdd('manual');
+    if (!release) { setDupErr(getAddConflict('manual')); return; }
+    setDupErr(null);
+    setManualDupWorking(true);
+    try {
+      const cardsApi = window.cards;
+      if (!cardsApi?.create) throw new Error('Backend not available: window.cards.create missing.');
+      const candidate = manualDupPrompt.candidateCard;
+      const newCard: Card = {
+        ...candidate,
+        id: candidate.id || newId(),
+        tags: archiveTarget === 'new' ? withArchiveTag(candidate.tags) : [...(candidate.tags ?? [])],
+      };
+      if (!await cardsApi.create(newCard)) throw new Error('Failed to create duplicate card.');
+      if (archiveTarget === 'existing') {
+        const existing = manualDupPrompt.existingCard;
+        const archivedExisting = { ...existing, tags: withArchiveTag(existing.tags) };
+        if (!await cardsApi.update?.(archivedExisting)) throw new Error('Created new card but failed to archive existing.');
+      }
+      setRoot({ id: newId() });
+      setSaved(true);
+      setManualDupPrompt(null);
+    } catch (error) {
+      setDupErr(error instanceof Error ? error.message : 'Failed to keep both cards.');
+    } finally {
+      release();
+      setManualDupWorking(false);
+    }
+  }
+
+  async function confirmOverwrite() {
+    if (!manualDupPrompt) {
+      resolveStockfishDuplicate('overwrite');
+      return;
+    }
+    const release = reserveAdd('manual');
+    if (!release) { setDupErr(getAddConflict('manual')); return; }
+    setDupErr(null);
+    setManualDupWorking(true);
+    try {
+      if (!await window.cards?.update(manualDupPrompt.newCard)) throw new Error('Failed to overwrite card.');
+      setRoot({ id: newId() });
+      setSaved(true);
+      setManualDupPrompt(null);
+    } catch (error) {
+      setDupErr(error instanceof Error ? error.message : 'Failed to overwrite card.');
+    } finally {
+      release();
+      setManualDupWorking(false);
+    }
+  }
 
   return (
     <div className="container">
@@ -771,11 +526,11 @@ export default function ManualAddPage() {
             )}
             {mode === 'stockfish' && (
               <>
-                <button type="button" className="button" onClick={runStockfish} disabled={sfBusy} title="Create (Ctrl+S)">
-                  {sfBusy ? 'Creating…' : 'Create'}
+                <button type="button" className="button" onClick={queueStockfish} title={addCard ? 'Create (Ctrl+S)' : 'Analyze (Ctrl+S)'}>
+                  {addCard ? 'Create' : 'Analyze'}
                 </button>
-                {sfBusy && (
-                  <button type="button" className="button secondary" onClick={cancelStockfish} title="Cancel run">Cancel</button>
+                {(active?.phase === 'analyzing' || active?.phase === 'cancelling') && (
+                  <button type="button" className="button secondary" onClick={cancelStockfishJob} disabled={active.phase === 'cancelling'} title="Cancel current job">Cancel</button>
                 )}
               </>
             )}
@@ -807,39 +562,39 @@ export default function ManualAddPage() {
 
         {mode === 'stockfish' ? (
           <div style={contentShellStyle}>
+            <div className="row">
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} title="Turn off to run Stockfish and print the analysis to the terminal.">
+                <input type="checkbox" checked={addCard} onChange={e => setAddCard(e.currentTarget.checked)} />
+                Add card to deck
+              </label>
+            </div>
+
             {/* Input kind */}
             <div className="row" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-              <div>Input</div>
+              <label htmlFor="manual-add-input">Input</label>
               <select
-                value={inputKind}
-                onChange={e => handleInputKindChange(e.currentTarget.value as any)}
+                id="manual-add-input"
+                value={input.kind}
+                onChange={e => handleInputKindChange(e.currentTarget.value as InputKind)}
                 style={{ background: '#fff', color: '#000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 10px' }}
               >
                 <option value="moves">Moves</option>
                 <option value="pgn">PGN</option>
+                <option value="board">Board</option>
               </select>
             </div>
 
-            {inputKind === 'moves' && (
+            {input.kind === 'board' ? (
+              <BoardMoveInput moves={input.line} onChange={line => updateInput({ kind: 'board', line })} />
+            ) : (
               <div className="row" style={{ display: 'grid', gridTemplateColumns: `${LABEL_COL}px 1fr`, gap: 12, alignItems: 'center' }}>
-                <div>Moves</div>
-                <input
-                  type="text"
-                  value={moves}
-                  onChange={e => setMoves(e.currentTarget.value)}
-                  placeholder='e4 e5 Nf3'
-                  style={{ background: '#fff', color: '#000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px' }}
-                />
-              </div>
-            )}
-            {inputKind === 'pgn' && (
-              <div className="row" style={{ display: 'grid', gridTemplateColumns: `${LABEL_COL}px 1fr`, gap: 12 }}>
-                <div>PGN</div>
+                <label htmlFor="manual-add-movetext">{INPUT_LABELS[input.kind]}</label>
                 <textarea
-                  rows={4}
-                  value={pgn}
-                  onChange={e => setPgn(e.currentTarget.value)}
-                  placeholder='1. e4 e5 2. Nf3 Nc6 ...'
+                  id="manual-add-movetext"
+                  rows={input.kind === 'moves' ? 2 : 4}
+                  value={input.text}
+                  onChange={e => updateInput({ kind: input.kind, text: e.currentTarget.value })}
+                  placeholder={input.kind === 'moves' ? 'e4 e5 Nf3' : '1. e4 e5 2. Nf3 Nc6 ...'}
                   style={{ background: '#fff', color: '#000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px' }}
                 />
               </div>
@@ -961,11 +716,6 @@ export default function ManualAddPage() {
               </div>
             </div>
 
-            {(err || sfMsg) && (
-              <div className="sub" style={{ color: err ? 'var(--danger, #ff6b6b)' : undefined, whiteSpace: 'pre-wrap' }}>
-                {err || sfMsg}
-              </div>
-            )}
           </div>
         ) : (
           <div style={contentShellStyle}>
@@ -1163,7 +913,38 @@ export default function ManualAddPage() {
               />
             </div>
 
-            {err && <div className="sub" style={{ color: 'var(--danger, #ff6b6b)' }}>{err}</div>}
+            {err && <div role="alert" className="sub" style={{ color: 'var(--danger, #ff6b6b)' }}>{err}</div>}
+          </div>
+        )}
+
+        {(mode === 'stockfish' || active) && (
+          <div className="sub" style={{ display: 'grid', gap: 6, overflowWrap: 'anywhere' }}>
+            {active && (
+              <div role="status">
+                <strong>{STOCKFISH_STATUS[active.phase]}</strong> {active.job.moveSequence || '(start position)'}
+                {waiting > 0 && <> · {waiting} queued</>}
+              </div>
+            )}
+            {mode === 'stockfish' && err && <div role="alert" style={{ color: 'var(--danger, #ff6b6b)', whiteSpace: 'pre-wrap' }}>{err}</div>}
+            <div role="log" aria-label="Stockfish results">
+              {results.map(result => 'summary' in result ? (
+                <div key={result.id}>
+                  {result.cardId
+                    ? <Link to={`/collection?${new URLSearchParams({ card: result.cardId })}`} style={{ color: 'var(--accent)', textDecoration: 'underline' }}>Card Created</Link>
+                    : <strong>Eval Completed</strong>}
+                  {' · '}<strong>Move Sequence</strong> {result.summary.moveSequence || '(start position)'}
+                  {' · '}<strong>Answer</strong> {result.summary.answer || '(none)'}
+                  {' · '}<strong>Eval (side to move)</strong> {result.summary.evalDisplay}
+                  {result.warning && <> · {result.warning}</>}
+                </div>
+              ) : (
+                <div key={result.id} style={{ color: result.failed ? 'var(--danger, #ff6b6b)' : undefined }}>
+                  <strong>{result.failed ? 'Failed' : result.message}</strong>
+                  {' · '}<strong>Move Sequence</strong> {result.moveSequence || '(start position)'}
+                  {result.failed && <> · {result.message}</>}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -1179,7 +960,7 @@ export default function ManualAddPage() {
           <div style={{ background: '#fff', color: '#000', borderRadius: 8, width: 'min(900px, 92vw)', maxHeight: '90vh', overflow: 'visible', boxShadow: '0 10px 24px rgba(0,0,0,0.25)', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ margin: 0 }}>A card already exists for this PGN. Overwrite?</h3>
-              <button type="button" className="button secondary" onClick={() => setDupPrompt(null)}>Close</button>
+              <button type="button" className="button secondary" onClick={dismissDuplicate} disabled={dupWorking}>Close</button>
             </div>
             <div style={{ flex: 1, overflow: 'auto' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -1196,7 +977,7 @@ export default function ManualAddPage() {
                   </pre>
                 </div>
               </div>
-              {dupErr && (
+              {manualDupPrompt && dupErr && (
                 <div className="sub" style={{ color: 'var(--danger, #d33)', marginTop: 8 }} aria-live="polite">{dupErr}</div>
               )}
             </div>
@@ -1204,11 +985,8 @@ export default function ManualAddPage() {
               <button
                 type="button"
                 className="button secondary"
-                onClick={() => {
-                  setDupKeepMenuOpen(false);
-                  if (dupPrompt?.mode === 'stockfish' && dupWorking) cancelStockfish();
-                  else setDupPrompt(null);
-                }}
+                onClick={dupWorking ? cancelStockfishJob : dismissDuplicate}
+                disabled={dupWorking && (!!manualDupPrompt || active?.phase !== 'analyzing')}
               >
                 Cancel
               </button>
