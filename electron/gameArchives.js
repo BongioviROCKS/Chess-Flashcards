@@ -1,3 +1,13 @@
+import { setTimeout as wait } from 'node:timers/promises';
+
+class ArchiveRequestError extends Error {
+  constructor(url, response) {
+    super(`HTTP ${response.status || 'ERR'} for ${url} (${response.statusText || 'network error'})`);
+    this.status = response.status;
+    this.retryAfter = response.headers?.get('retry-after');
+  }
+}
+
 async function fetchArchive(url, accept, signal) {
   const res = await fetch(url, {
     headers: {
@@ -9,7 +19,8 @@ async function fetchArchive(url, accept, signal) {
   }).catch(error => ({ ok: false, status: 0, statusText: error?.message }));
   signal?.throwIfAborted();
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status || 'ERR'} for ${url} (${res.statusText || 'network error'})`);
+    void res.body?.cancel().catch(() => {});
+    throw new ArchiveRequestError(url, res);
   }
   return res;
 }
@@ -19,14 +30,43 @@ export async function fetchArchiveJson(url, signal) {
   return response.json();
 }
 
+const CHESSCOM_RETRY_DELAYS = [1000, 2000, 4000];
+const RETRYABLE_STATUS = new Set([0, 408, 429, 500, 502, 503, 504]);
+
+function retryAfterMs(header) {
+  if (!header) return 0;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
+}
+
+async function fetchChessComArchive(url, label, onRetry) {
+  for (let attempt = 0; ; attempt++) {
+    const signal = AbortSignal.timeout(30_000);
+    try {
+      return await fetchArchiveJson(url, signal);
+    } catch (error) {
+      const retryDelay = CHESSCOM_RETRY_DELAYS[attempt];
+      if (retryDelay === undefined || !(signal.aborted || RETRYABLE_STATUS.has(error.status) || error instanceof TypeError)) {
+        throw error;
+      }
+      const delay = Math.max(retryDelay, retryAfterMs(error.retryAfter));
+      if (delay > 60_000) throw error;
+      onRetry?.(label, attempt + 1, CHESSCOM_RETRY_DELAYS.length);
+      await wait(delay);
+    }
+  }
+}
+
 function isInRange(timestamp, { start, end }) {
   if (!Number.isFinite(timestamp)) return start === null && end === null;
   return (start === null || timestamp >= start) && (end === null || timestamp < end);
 }
 
-export async function* chessComGames(username, range) {
+export async function* chessComGames(username, range, { onRetry, onArchiveError } = {}) {
   const base = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games`;
-  const { archives } = await fetchArchiveJson(`${base}/archives`, AbortSignal.timeout(30_000));
+  const { archives } = await fetchChessComArchive(`${base}/archives`, 'archive list', onRetry);
   if (!Array.isArray(archives)) throw new Error('Chess.com returned an invalid archive list.');
 
   for (const archive of [...archives].reverse()) {
@@ -39,8 +79,17 @@ export async function* chessComGames(username, range) {
     if (range.start !== null && monthEnd.getTime() <= range.start) continue;
     if (range.end !== null && monthStart >= range.end) continue;
 
-    const { games } = await fetchArchiveJson(`${base}/${year}/${monthNumber}`, AbortSignal.timeout(30_000));
-    if (!Array.isArray(games)) throw new Error('Chess.com returned an invalid game archive.');
+    const label = `${year}-${monthNumber}`;
+    let games;
+    try {
+      ({ games } = await fetchChessComArchive(`${base}/${year}/${monthNumber}`, label, onRetry));
+      if (!Array.isArray(games)) throw new Error('Chess.com returned an invalid game archive.');
+    } catch (error) {
+      // Account-wide failures need a later run before requesting more months.
+      if (!onArchiveError || [401, 403, 429].includes(error.status)) throw error;
+      onArchiveError(label, error);
+      continue;
+    }
     for (const game of games) {
       if (isInRange(game.end_time * 1000, range)) yield game;
     }

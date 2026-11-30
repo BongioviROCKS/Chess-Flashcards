@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { Chess } from 'chess.js';
 import { fetchArchiveJson } from './gameArchives.js';
-import { scanAccountPositions } from './positionScan.js';
 import { getAutoAddDeckScope, getOtherDeck, routeAutoAddMoves } from './autoAddDecks.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -671,8 +671,16 @@ function registerIpc() {
     positionScanRunning = true;
     try {
       const databasePath = path.join(app.getPath('userData'), 'position-counts.sqlite');
-      return await scanAccountPositions(databasePath, options, (message) => {
-        if (!evt.sender.isDestroyed()) evt.sender.send('positions:progress', message);
+      return await new Promise((resolve, reject) => {
+        const worker = new Worker(new URL('./positionScanWorker.js', import.meta.url), {
+          workerData: { databasePath, options },
+        });
+        worker.on('message', ({ type, message, result }) => {
+          if (type === 'progress' && !evt.sender.isDestroyed()) evt.sender.send('positions:progress', message);
+          if (type === 'result') resolve(result);
+        });
+        worker.once('error', reject);
+        worker.once('exit', () => reject(new Error('Position scan stopped. Update Position Counts again to resume.')));
       });
     } catch (error) {
       return { ok: false, message: error.message || 'Position scan failed.' };

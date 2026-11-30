@@ -1,4 +1,3 @@
-import { setImmediate } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { Chess } from 'chess.js';
 import { chessComGames, lichessGames } from './gameArchives.js';
@@ -54,15 +53,33 @@ export async function scanAccountPositions(databasePath, options, onProgress) {
   }
   const range = { start, end: lastDay === null ? null : lastDay + DAY_MS };
   const account = `${provider}:${username}`;
-  const games = provider === 'chesscom' ? chessComGames(username, range) : lichessGames(username, range);
 
   let scanned = 0;
   let skipped = 0;
   let failed = 0;
-  let checked = 0;
+  const failedArchives = [];
   let lastProgressAt = Date.now();
-  const summary = () => `${scanned} new ${scanned === 1 ? 'game' : 'games'} scanned. ${skipped} already scanned.`
+  const summary = () => `${scanned} new ${scanned === 1 ? 'game' : 'games'} saved. ${skipped} already saved.`
     + (failed ? ` ${failed} could not be read and can be retried.` : '');
+  const incomplete = (detail = '') => {
+    const archives = failedArchives.length
+      ? ` Could not download the ${failedArchives.join(', ')} ${failedArchives.length === 1 ? 'archive' : 'archives'}.`
+      : '';
+    return {
+      ok: false,
+      message: `Scan incomplete. ${summary()}${archives}${detail ? ` ${detail}` : ''} Update Position Counts again to retry. Saved games will be skipped.`,
+    };
+  };
+  const games = provider === 'chesscom' ? chessComGames(username, range, {
+    onRetry: (archive, attempt, total) => {
+      onProgress?.(`Retrying Chess.com ${archive} (${attempt}/${total}). ${summary()}`);
+    },
+    onArchiveError: (archive, error) => {
+      failedArchives.push(archive);
+      console.warn(`[position scan] Could not download ${archive}: ${error.message}`);
+      onProgress?.(`Could not download Chess.com ${archive}. Continuing with older archives. ${summary()}`);
+    },
+  }) : lichessGames(username, range);
 
   const database = new DatabaseSync(databasePath);
   try {
@@ -89,8 +106,6 @@ export async function scanAccountPositions(databasePath, options, onProgress) {
     `);
 
     for await (const game of games) {
-      // Yield during large archives to keep the Electron main process responsive.
-      if (++checked % 25 === 0) await setImmediate();
       if (Date.now() - lastProgressAt >= 1000) {
         onProgress?.(`Scanning games… ${summary()}`);
         lastProgressAt = Date.now();
@@ -133,9 +148,10 @@ export async function scanAccountPositions(databasePath, options, onProgress) {
       }
     }
 
+    if (failedArchives.length) return incomplete();
     return { ok: true, message: `Scan ${failed ? 'finished with unreadable games' : 'complete'}. ${summary()}` };
   } catch (error) {
-    return { ok: false, message: `Scan incomplete. ${summary()} ${error.message}` };
+    return incomplete(error.message);
   } finally {
     database.close();
   }
