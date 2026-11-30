@@ -109,6 +109,7 @@ export default function AutoAddPage() {
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button className="button secondary" onClick={() => navigate(-1)} title={`Back${backKeys ? ` (${backKeys})` : ''}`}>Back</button>
+            {!busy && <button className="button" onClick={startScan}>Start</button>}
             {busy && <button className="button secondary" onClick={cancelAutoAddScan} disabled={cancelling}>Cancel</button>}
           </div>
         </div>
@@ -176,7 +177,6 @@ export default function AutoAddPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ fontWeight: 700 }}>Auto Add Status</div>
             <div style={{ display: 'flex', gap: 8 }}>
-              {!busy && <button className="button secondary" onClick={startScan}>Start</button>}
               {busy && <button className="button secondary" onClick={cancelAutoAddScan} disabled={cancelling}>Cancel</button>}
             </div>
           </div>
