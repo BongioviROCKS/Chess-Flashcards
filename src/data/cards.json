@@ -1,0 +1,106 @@
+[
+  {
+    "id": "c_1796021721968_k9kq",
+    "deck": "white-other",
+    "tags": [],
+    "fields": {
+      "moveSequence": "",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+      "answer": "e4",
+      "answerFen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -",
+      "eval": {"kind": "cp", "value": 26, "depth": 40},
+      "exampleLine": ["d4", "d5", "c4", "c6", "Nf3", "Nf6", "Nc3", "e6", "e3", "Nbd7", "Bd3", "dxc4", "Bxc4", "b5", "Bd3", "b4", "Ne4", "Nxe4", "Bxe4", "Bb7", "O-O", "Bd6", "a3", "a5", "Qc2", "f5", "Bd3", "c5", "e4", "O-O", "Bg5", "Qc7", "axb4", "cxb4", "Qxc7", "Bxc7", "exf5"],
+      "otherAnswers": [
+        {"move": "d4", "eval": {"kind": "cp", "value": 26, "depth": 40}},
+        {"move": "Nf3", "eval": {"kind": "cp", "value": 20, "depth": 40}},
+        {"move": "c4", "eval": {"kind": "cp", "value": 19, "depth": 40}},
+        {"move": "g3", "eval": {"kind": "cp", "value": 14, "depth": 40}},
+        {"move": "e3", "eval": {"kind": "cp", "value": 10, "depth": 40}},
+        {"move": "d3", "eval": {"kind": "cp", "value": -6, "depth": 40}},
+        {"move": "c3", "eval": {"kind": "cp", "value": -7, "depth": 40}},
+        {"move": "a3", "eval": {"kind": "cp", "value": -8, "depth": 40}},
+        {"move": "Nc3", "eval": {"kind": "cp", "value": -9, "depth": 40}},
+        {"move": "b3", "eval": {"kind": "cp", "value": -10, "depth": 40}}
+      ],
+      "depth": 1,
+      "creationCriteria": {
+        "createdAt": "2026-11-30T06:55:21.968Z",
+        "input": {"movesSAN": [], "pgn": "", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 734751,
+        "engineBest": {"move": "d4", "eval": {"kind": "cp", "value": 26, "depth": 40}},
+        "forced": {"move": "e4"},
+        "enginePath": "engines/stockfish.exe"
+      },
+      "children": [
+        "c_1796022403029_sso6"
+      ]
+    },
+    "due": "new"
+  },
+  {
+    "id": "c_1796022403029_sso6",
+    "deck": "white-french",
+    "tags": [],
+    "fields": {
+      "moveSequence": "e4 e6",
+      "fen": "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -",
+      "answer": "",
+      "exampleLine": ["Nc3", "d5", "d4", "dxe4", "Nxe4", "Nd7", "Nf3", "Ngf6", "Nxf6+", "Nxf6", "c3", "c5", "Be3", "Be7", "dxc5", "Qc7", "Bb5+", "Bd7", "Bxd7+", "Nxd7", "b4", "b6", "O-O", "bxc5", "a4", "O-O", "b5", "Bf6", "Qc2", "a6", "Rab1", "axb5", "axb5", "Nb6", "Nd2", "Ra4", "c4", "Be7", "Rfd1", "h6", "h3", "Rc8"],
+      "otherAnswers": [
+        {"move": "Nc3", "eval": {"kind": "cp", "value": 34, "depth": 40}},
+        {"move": "d4", "eval": {"kind": "cp", "value": 32, "depth": 40}},
+        {"move": "Nf3", "eval": {"kind": "cp", "value": 15, "depth": 40}},
+        {"move": "h3", "eval": {"kind": "cp", "value": 10, "depth": 40}},
+        {"move": "Be2", "eval": {"kind": "cp", "value": -9, "depth": 40}},
+        {"move": "d3", "eval": {"kind": "cp", "value": -9, "depth": 40}},
+        {"move": "c3", "eval": {"kind": "cp", "value": -10, "depth": 40}},
+        {"move": "c4", "eval": {"kind": "cp", "value": -15, "depth": 40}}
+      ],
+      "depth": 2,
+      "creationCriteria": {
+        "createdAt": "2026-11-30T07:06:43.029Z",
+        "input": {"movesSAN": ["e4", "e6"], "pgn": "", "fen": "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 680972,
+        "engineBest": {"move": "Nc3", "eval": {"kind": "cp", "value": 34, "depth": 40}},
+        "forced": null,
+        "enginePath": "engines/stockfish.exe"
+      },
+      "parent": "c_1796021721968_k9kq"
+    },
+    "due": "new"
+  },
+  {
+    "id": "c_1796023257947_l9tp",
+    "deck": "black-other",
+    "tags": [],
+    "fields": {
+      "moveSequence": "Nc3",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq -",
+      "answer": "",
+      "exampleLine": ["d5", "d4", "Nf6", "Bf4", "e6", "Nb5", "Na6", "e3", "Be7", "Nf3", "O-O", "Be2", "Nh5", "Be5", "c6", "Nc3", "f6", "Bg3", "g6", "Bxa6", "bxa6", "Na4", "Qa5+", "c3", "Qb5", "Rc1", "a5", "c4", "dxc4", "Qc2", "Ba6", "O-O", "Nxg3", "hxg3", "Rab8", "Rfd1", "Rfd8", "Nd2", "c5", "Nf3", "cxd4"],
+      "otherAnswers": [
+        {"move": "d5", "eval": {"kind": "cp", "value": 16, "depth": 40}},
+        {"move": "Nf6", "eval": {"kind": "cp", "value": -3, "depth": 40}},
+        {"move": "Nc6", "eval": {"kind": "cp", "value": -18, "depth": 40}},
+        {"move": "c5", "eval": {"kind": "cp", "value": -18, "depth": 40}},
+        {"move": "c6", "eval": {"kind": "cp", "value": -29, "depth": 40}},
+        {"move": "e5", "eval": {"kind": "cp", "value": -31, "depth": 40}},
+        {"move": "g6", "eval": {"kind": "cp", "value": -33, "depth": 40}},
+        {"move": "a6", "eval": {"kind": "cp", "value": -34, "depth": 40}}
+      ],
+      "depth": 1,
+      "creationCriteria": {
+        "createdAt": "2026-11-30T07:20:57.946Z",
+        "input": {"movesSAN": ["Nc3"], "pgn": "", "fen": "rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq -"},
+        "configUsed": {"otherAnswersAcceptance": 0.5, "maxOtherAnswerCount": 10, "depth": 40, "threads": 1, "hash": 1024, "multipv": 11, "acceptanceCpWindow": 50},
+        "engineTimeMs": 854750,
+        "engineBest": {"move": "d5", "eval": {"kind": "cp", "value": 16, "depth": 40}},
+        "forced": null,
+        "enginePath": "engines/stockfish.exe"
+      }
+    },
+    "due": "new"
+  }
+]

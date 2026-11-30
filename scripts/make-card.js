@@ -288,7 +288,7 @@ function uciToSanLine(initialFen, uciMoves) {
   }
   return out;
 }
-async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, resolveOpts, signal, onProgress) {
+async function analyzeWithStockfish(fen, { depth, threads, hash, multipv, rootMove }, resolveOpts, signal, onProgress) {
   signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {
     const child = startEngine(resolveOpts);
@@ -360,7 +360,7 @@ async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, reso
     send(child, 'isready');
     send(child, 'ucinewgame');
     send(child, `position fen ${fen}`);
-    send(child, `go depth ${depth}`);
+    send(child, `go depth ${depth}${rootMove ? ` searchmoves ${rootMove}` : ''}`);
   });
 }
 
@@ -425,7 +425,7 @@ function formatEvalDisplay(score) {
   return `${sgn}${shown}`;
 }
 
-function logAnalysisSummary(review, fields, engineMs) {
+function logAnalysisSummary(review, fields, engineMs, bestAnswerSAN) {
   const evaluation = fields.eval;
   const evalDepth = Number.isFinite(evaluation?.depth) ? ` (depth ${evaluation.depth})` : '';
   const evalDisplay = `${formatEvalDisplay(evaluation) || '(unavailable)'}${evalDepth}`;
@@ -443,8 +443,8 @@ function logAnalysisSummary(review, fields, engineMs) {
     .filter(Boolean);
   console.log(`  Other answers: ${otherAnswers.join(', ') || '(none)'}`);
   console.log(`  Engine time: ${(engineMs / 1000).toFixed(engineMs >= 10000 ? 0 : 1)}s`);
-  if (exampleLine.length) {
-    console.log(`  Options: ${exampleLine[0]} (best)`);
+  if (bestAnswerSAN) {
+    console.log(`  Options: ${bestAnswerSAN} (best)`);
   }
   return { moveSequence: fields.moveSequence, answer: fields.answer, evalDisplay };
 }
@@ -536,26 +536,43 @@ export async function createCard({
   const key4 = fenKey4(reviewFEN);
   const findSameFenCards = cards => cards.filter(c => canReuse(c) && fenKey4(c?.fields?.fen) === key4);
   let sameFenCards = findSameFenCards(arr);
-  let forcedSAN = forcedAnswer;
-  if (forcedSAN === undefined) {
+  let forcedMove;
+  if (forcedAnswer) {
+    forcedMove = new Chess(reviewFenLoad).move(forcedAnswer.trim());
+  } else if (forcedAnswer === undefined) {
     const overrides = loadAnswerOverrides();
     const entry = overrides[key4] ?? overrides[reviewFenLoad];
     const move = typeof entry === 'string' ? entry : entry?.move;
     if (move) {
-      try { forcedSAN = new Chess(reviewFenLoad).move(move.trim()).san; } catch {}
+      try { forcedMove = new Chess(reviewFenLoad).move(move.trim()); } catch {}
     }
   }
+  const forcedSAN = forcedMove?.san;
   const chooseFromAlternatives = !forcedSAN && (answerMode === 'inferred' || answerMode === 'manual');
   if (chooseFromAlternatives && sameFenCards.length) {
     return { ok: true, skipped: true, deckId, existingId: sameFenCards[0].id };
   }
   let infos = [];
+  let forcedLine;
   let engineMs = 0;
   const shouldRunEngine = !!overwriteId || !sameFenCards.length || !!forcedSAN;
   if (shouldRunEngine) {
     const t0 = Date.now();
     infos = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv }, resolveEngine, signal, onAnalysisProgress);
     signal?.throwIfAborted();
+    if (forcedMove) {
+      const rootMove = forcedMove.lan;
+      let forcedInfo = infos.find(info => info.pv[0] === rootMove);
+      // MultiPV can report a move and score without a continuation.
+      if (!forcedInfo || (forcedInfo.pv.length === 1 && depth > 1 && !new Chess(forcedMove.after).isGameOver())) {
+        [forcedInfo] = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv: 1, rootMove }, resolveEngine, signal, onAnalysisProgress);
+        signal?.throwIfAborted();
+      }
+      if (forcedInfo?.pv[0] !== rootMove) {
+        throw new Error(`Stockfish returned no example line for ${forcedSAN}.`);
+      }
+      forcedLine = uciToSanLine(reviewFenLoad, forcedInfo.pv);
+    }
     engineMs = Date.now() - t0;
     if (saveCard) {
       // The deck may have changed in Collection or another workflow while the engine was running.
@@ -669,12 +686,11 @@ export async function createCard({
     for (const o of othersObjs) others.push(o);
   } catch {}
 
-  // Example line = best PV (as SAN)
-  const exampleLine = bestSanLine || [];
+  const exampleLine = forcedLine ?? bestSanLine ?? [];
 
   if (!saveCard) {
     console.log('[make-card] Analysis complete.');
-    const summary = logAnalysisSummary(review, { moveSequence: pathKey, answer: bestAnswerSAN, eval: bestEval, exampleLine, otherAnswers: others }, engineMs);
+    const summary = logAnalysisSummary(review, { moveSequence: pathKey, answer: forcedSAN || bestAnswerSAN, eval: bestEval, exampleLine, otherAnswers: others }, engineMs, bestAnswerSAN);
     return { ok: true, deckId, summary, message: 'Analysis complete. Results are in the terminal.' };
   }
 
@@ -776,6 +792,9 @@ export async function createCard({
       for (const c of sameFenCards) {
         if (c?.fields?.answer !== card.fields.answer) {
           c.fields.answer = card.fields.answer;
+          if (forcedLine && c.fields.exampleLine?.[0] !== forcedSAN) {
+            c.fields.exampleLine = [...forcedLine];
+          }
           try {
             const chessY = new Chess(ensureFullFen(c.fields.fen || reviewFenLoad));
             const mvY = chessY.move(card.fields.answer, { sloppy: true });
@@ -828,7 +847,7 @@ export async function createCard({
 
   // Console output summary
   console.log(`${overwriteId ? '[make-card] Overwrote card' : '[make-card] Added card'} ${id} to ${path.relative(ROOT, CARDS_PATH)}`);
-  const summary = logAnalysisSummary(review, card.fields, engineMs);
+  const summary = logAnalysisSummary(review, card.fields, engineMs, bestAnswerSAN);
 
   return { ok: true, id, deckId, summary };
 }
