@@ -2,6 +2,7 @@ import { Card } from './types';
 import { getChildrenOf } from '../decks';
 import jsonRaw from './cards.json?raw';
 import { normalizeCards } from '../utils/fen';
+import { promoteAnswer, type AnswerUpdate } from './cardAnswers';
 
 // ---------- Parse cards.json (array-only; supports 0-byte) ----------
 let cards: Card[] = [];
@@ -23,10 +24,10 @@ try {
 
 let byId = new Map<string, Card>(cards.map(c => [c.id, c]));
 
-// ---------- Local overrides (persist due changes for testing) ----------
+// ---------- Local overrides ----------
 const OV_KEY = 'chessflashcards.cardOverrides.v1';
 
-type Overrides = Record<string, { due?: string | 'new' }>;
+type Overrides = Record<string, { due?: string | 'new'; answerFields?: AnswerUpdate }>;
 
 function loadOverrides(): Overrides {
   try {
@@ -47,16 +48,26 @@ function saveOverrides(ov: Overrides) {
   }
 }
 
-// apply overrides to in-memory cards
-(function applyOverrides() {
+function applyOverrides() {
   const ov = loadOverrides();
   for (const c of cards) {
     const o = ov[c.id];
     if (o && 'due' in o) {
       (c as any).due = o.due;
     }
+    if (o?.answerFields && !window.cards) {
+      c.fields = withAnswerFields(c.fields, o.answerFields);
+    }
   }
-})();
+}
+
+function withAnswerFields(fields: Card['fields'], answer: AnswerUpdate): Card['fields'] {
+  const updated = { ...fields, ...answer };
+  if (!answer.eval) delete updated.eval;
+  return updated;
+}
+
+applyOverrides();
 
 // ---------- Helpers ----------
 function isDueCard(c: Card, now = new Date()): boolean {
@@ -71,6 +82,10 @@ export function allCards(): Card[] {
   return cards;
 }
 
+export function getCard(cardId: string): Card | undefined {
+  return byId.get(cardId);
+}
+
 export function cardsByDeck(deckId: string): Card[] {
   return cards.filter(c => c.deck === deckId);
 }
@@ -80,14 +95,7 @@ export function replaceCards(next: Card[]) {
   if (!Array.isArray(next)) next = [] as Card[];
   cards = normalizeCards(next as Card[]);
   byId = new Map<string, Card>(cards.map(c => [c.id, c]));
-  // Reapply due overrides (local testing state)
-  const ov = loadOverrides();
-  for (const c of cards) {
-    const o = ov[c.id];
-    if (o && 'due' in o) {
-      (c as any).due = o.due;
-    }
-  }
+  applyOverrides();
   computeChildren();
 }
 
@@ -160,7 +168,31 @@ export function getDueCardsForDeck(deckId: string): Card[] {
   return cards.filter(c => matches.has(c.deck) && isDueCard(c) && !((c.tags || []).includes('Archived')));
 }
 
-// ---------- Review updates (testing) ----------
+// ---------- Review updates ----------
+
+/** Save an answer selection before publishing the updated card to the review queue. */
+export async function setCardAnswer(card: Card, move: string): Promise<void> {
+  if (move === card.fields.answer?.trim()) return;
+  const next = promoteAnswer(card.fields, move);
+  const cardId = card.id;
+
+  if (window.cards) {
+    if (!await window.cards.setAnswer(cardId, card.fields, next)) {
+      throw new Error('Could not save the answer. Reopen the review and try again.');
+    }
+  } else {
+    const overrides = loadOverrides();
+    overrides[cardId] = { ...overrides[cardId], answerFields: next };
+    localStorage.setItem(OV_KEY, JSON.stringify(overrides));
+  }
+
+  const latest = byId.get(cardId);
+  if (latest) {
+    const updated = { ...latest, fields: withAnswerFields(latest.fields, next) };
+    byId.set(cardId, updated);
+    cards[cards.indexOf(latest)] = updated;
+  }
+}
 
 /** Read the current in-memory due value. */
 export function getCardDue(cardId: string): string | 'new' | undefined {

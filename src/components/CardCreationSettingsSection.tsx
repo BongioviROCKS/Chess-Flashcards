@@ -4,6 +4,7 @@ import type { Settings } from '../state/settings';
 type Props = {
   settings: Settings;
   update: (patch: Partial<Settings>) => void;
+  onManageForcedAnswers: () => void;
 };
 
 const clampInt = (v: number, min: number, max?: number) => {
@@ -13,7 +14,7 @@ const clampInt = (v: number, min: number, max?: number) => {
   return Math.max(min, next);
 };
 
-export default function CardCreationSettingsSection({ settings, update }: Props) {
+export default function CardCreationSettingsSection({ settings, update, onManageForcedAnswers }: Props) {
   const setAcceptance = (next: number) => {
     if (!Number.isFinite(next) || next < 0) next = 0;
     const rounded = Math.round(next * 100) / 100;
@@ -107,6 +108,11 @@ export default function CardCreationSettingsSection({ settings, update }: Props)
             <button type="button" className="step down" onClick={decDepth} title="Decrease by 1" aria-label="Decrease">▼</button>
           </div>
         </div>
+      </div>
+      <div className="row" title="Override the engine's answer for a position" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content', gap: 12, alignItems: 'center' }}>
+        <div>Forced Answers</div>
+        <div className="sub">Manage per-position overrides</div>
+        <button type="button" className="button" onClick={onManageForcedAnswers} style={{ justifySelf: 'end' }}>Manage</button>
       </div>
     </>
   );

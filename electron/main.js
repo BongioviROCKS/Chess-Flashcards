@@ -2,8 +2,13 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Chess } from 'chess.js';
+import { fetchArchiveJson } from './gameArchives.js';
+import { scanAccountPositions } from './positionScan.js';
+import { getAutoAddDeckScope, getOtherDeck, routeAutoAddMoves } from './autoAddDecks.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
@@ -72,6 +77,40 @@ function saveAnswerOverrides(obj) {
     console.error('[answers] failed to write answer-overrides:', e);
     return false;
   }
+}
+
+function answerOverridesKey(overrides) {
+  const entries = Object.keys(overrides).sort().flatMap(fen => {
+    const entry = overrides[fen];
+    const move = typeof entry === 'string' ? entry : entry?.move;
+    return typeof move === 'string' && move.trim() ? [[fen, move.trim()]] : [];
+  });
+  return entries.length ? createHash('sha256').update(JSON.stringify(entries)).digest('hex') : undefined;
+}
+
+function countPlayedMoves(counts, replay) {
+  for (const { before, color, san } of replay.moves) {
+    if (color !== replay.userColor) continue;
+    const fen = fenKey4(before);
+    if (!counts.has(fen)) counts.set(fen, new Map());
+    const moves = counts.get(fen);
+    moves.set(san, (moves.get(san) ?? 0) + 1);
+  }
+}
+
+function mostPlayedMove(counts, minimumPlays) {
+  if (!counts) return '';
+  let best = '';
+  let highestCount = minimumPlays - 1;
+  for (const [move, count] of counts) {
+    if (count > highestCount) {
+      highestCount = count;
+      best = move;
+    } else if (count === highestCount) {
+      best = '';
+    }
+  }
+  return best;
 }
 
 async function isUrlReachable(url, { timeoutMs = 2000 } = {}) {
@@ -223,7 +262,7 @@ function formatValue(val, indent = 0, keyCtx = '') {
     if (keyCtx === 'eval' || keyCtx === 'input' || keyCtx === 'configUsed' || keyCtx === 'engineBest' || keyCtx === 'forced') {
       return inlineJsonObject(val);
     }
-    const keys = Object.keys(val);
+    const keys = Object.keys(val).filter(key => val[key] !== undefined);
     const lines = keys.map((k) => {
       const v = val[k];
       const vStr = formatValue(v, indent + 2, k);
@@ -271,52 +310,11 @@ function registerIpc() {
 
   const sleep = (ms) => new Promise(res => setTimeout(res, ms));
 
-  async function fetchJson(url, signal) {
-    const res = await fetch(url, {
-      headers: {
-        'Accept': 'application/json',
-        // Provide a UA per chess.com API guidance
-        'User-Agent': 'ChessFlashcards/0.1 (+https://github.com/)'
-      },
-      cache: 'no-store',
-      signal,
-    }).catch((e) => ({ ok: false, status: 0, statusText: e?.message }));
-    signal?.throwIfAborted();
-    if (!res || !res.ok) {
-      const code = res?.status || 'ERR';
-      const msg = res?.statusText || 'network error';
-      throw new Error(`HTTP ${code} for ${url} (${msg})`);
-    }
-    return await res.json();
-  }
-
-  function pgnToSANArray(pgn) {
-    const s = String(pgn || '');
-    if (!s.trim()) return [];
-    // Prefer chess.js parser — it handles headers, comments, variations, NAGs.
-    try {
-      const c = new Chess();
-      if (c.loadPgn(s, { sloppy: true })) {
-        return c.history(); // array of SAN strings
-      }
-    } catch {}
-    // Fallback (rare): strip headers/comments/variations; then tokenize
-    const stripped = s
-      .replace(/^\s*\[[^\]]*]\s*$/gm, '') // PGN tag pairs
-      .replace(/;[^\n\r]*/g, '')          // ; line comments
-      .replace(/\{[^}]*}/g, '')           // { } comments
-      .replace(/\([^)]*\)/g, '')          // ( ) variations
-      .replace(/\$\d+/g, '')              // NAGs
-      .replace(/\b(1-0|0-1|1\/2-1\/2|\*)\b/g, '') // results
-      .replace(/\d+\.(\.\.)?/g, ' ')      // move numbers
-      .trim();
-    return stripped.split(/\s+/).filter(Boolean);
-  }
-
-
-  const findCardByFenDeck = (arr, fen, deckId) => arr.find(
-    (c) => c?.deck === deckId && fenKey4(c?.fields?.fen) === fenKey4(fen)
-  );
+  const findCardByFenDeck = (arr, fen, deckId, includeArchived = true) => {
+    const key = fenKey4(fen);
+    return arr.find(c => c?.deck === deckId && fenKey4(c.fields?.fen) === key
+      && (includeArchived || !c.tags?.includes('Archived')));
+  };
 
   async function runCardgen(args) {
     const script = path.resolve(ROOT, 'scripts', 'make-card.js');
@@ -330,11 +328,10 @@ function registerIpc() {
     });
   }
 
-  async function runMakeCardWithMoves(movesSAN, config, signal) {
+  async function runMakeCardWithMoves({ signal, ...args }) {
     const runSignal = isDev ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
     try {
-      await runCardgen({ movesSAN, config, signal: runSignal });
-      return { ok: true };
+      return await runCardgen({ ...args, signal: runSignal, includeArchived: !args.forcedAnswer });
     } catch (error) {
       if (signal.aborted) return { ok: false, cancelled: true };
       console.warn('[scan] make-card failed:', error?.message || error);
@@ -342,134 +339,113 @@ function registerIpc() {
     }
   }
 
-  // Count user's to-move review positions in a game (for progress granularity)
-  function countUserPositions(sans, userColor) {
-    const c = new Chess();
-    let total = 0;
-    for (let i = 0; i < sans.length; i++) {
-      if (c.turn() === userColor) total += 1;
-      const mv = c.move(sans[i]);
-      if (!mv) break;
-    }
-    return total || 1;
-  }
-
   const forcedSanForPosition = (fen, forcedMap = {}) => {
     try {
       const entry = forcedMap[fenKey4(fen)] ?? forcedMap[fen];
-      const raw = typeof entry === 'string' ? entry : (entry && entry.move);
-      if (!raw) return '';
-      const c = new Chess(fen);
-      const mv = c.move(raw, { sloppy: true });
-      return mv ? mv.san : String(raw || '').trim();
+      const raw = typeof entry === 'string' ? entry : entry?.move;
+      return raw ? new Chess(fen).move(raw.trim()).san : '';
     } catch {
       return '';
     }
   };
 
-  async function scanOneGameForUser(game, usernameLC, onPosProgress, forcedMap, config, signal) {
-    const url = String(game?.url || '').trim();
+  function readGameForUser(game, usernameLC, gameKey) {
     const pgn = String(game?.pgn || '').trim();
-    if (!url || !pgn) return { skipped: true };
+    if (!pgn || (game.rules && game.rules !== 'chess')) return null;
     const whiteUser = String(game?.white?.username || '').toLowerCase();
     const blackUser = String(game?.black?.username || '').toLowerCase();
     const userColor = usernameLC === whiteUser ? 'w' : (usernameLC === blackUser ? 'b' : null);
-    if (!userColor) { console.log('[scanGame] skip (not user game):', url); return { skipped: true }; }
+    if (!userColor) return null;
 
-    const sans = pgnToSANArray(pgn);
     const chess = new Chess();
-    let i = 0;
+    const initialPosition = fenKey4(chess.fen());
+    let moves;
+    try {
+      chess.loadPgn(pgn);
+      moves = chess.history({ verbose: true });
+    } catch (error) {
+      console.warn(`[scanGame] unreadable PGN for ${gameKey}:`, error.message);
+      return null;
+    }
+    // Card move sequences are replayed from the standard starting position.
+    if (moves.length && fenKey4(moves[0].before) !== initialPosition) return null;
+    return { moves: routeAutoAddMoves(moves, userColor), userColor };
+  }
+
+  async function scanOneGameForUser(gameKey, replay, onPosProgress, { forcedMap, config, signal, answerMode, moveCounts, minimumPlays, deckScope }) {
+    if (!replay) return { skipped: true };
+    const { moves, userColor } = replay;
+
+    const sans = moves.map(move => move.san);
+    const posTotal = moves.filter(move => move.color === userColor).length;
+    const otherDeckId = getOtherDeck(userColor);
     let created = 0;
     let posIdx = 0;
-    const posTotal = countUserPositions(sans, userColor);
     let cardsCache = loadCardsArray();
 
-    console.log(`[scanGame] start url=${url} color=${userColor} plies=${sans.length} positions=${posTotal}`);
+    console.log(`[scanGame] start url=${gameKey} color=${userColor} plies=${moves.length} positions=${posTotal}`);
 
-    while (i < sans.length) {
-      if (signal.aborted) return { created, stopped: true, cancelled: true };
-      const turn = chess.turn(); // 'w' or 'b'
-      if (turn !== userColor) {
-        // Not user's turn; advance one move from game if available
-        const san = sans[i++];
-        const mv = chess.move(san);
-        if (!mv) { console.warn('[scanGame] invalid move while skipping opp move:', san); break; }
-        continue;
-      }
+    for (let i = 0; i < moves.length; i++) {
+      if (signal.aborted) return { created, cancelled: true };
+      const { before: fen, color, san: nextSan, deckId } = moves[i];
+      if (color !== userColor) continue;
 
-      // User review position tick
       posIdx += 1;
-      const fen = chess.fen();
-      const pathKey = chess.history().join(' ');
+      const historySans = sans.slice(0, i);
+      const pathKey = historySans.join(' ');
       try { onPosProgress?.({ posIdx, posTotal, fen, pathKey }); } catch {}
-
-      // Review position for user side
-      const deckId = (turn === 'w') ? 'white-other' : 'black-other';
 
       // Check forced answers and existing cards before creating anything
       const forced = forcedSanForPosition(fen, forcedMap);
-      const findCardForPos = () => {
-        const byPath = cardsCache.find(c => c?.deck === deckId && (c?.fields?.moveSequence || '') === pathKey);
-        if (byPath) return byPath;
-        return findCardByFenDeck(cardsCache, fen, deckId);
+      const findCardInDeck = (id) => {
+        if (forced) return findCardByFenDeck(cardsCache, fen, id, false);
+        const byPath = cardsCache.find(c => c?.deck === id && (c?.fields?.moveSequence || '') === pathKey);
+        return byPath ?? findCardByFenDeck(cardsCache, fen, id);
       };
-      let card = findCardForPos();
+      let card = findCardInDeck(deckId);
+      // Earlier Auto Add versions filed every opening under Other.
+      if (!card && deckId !== otherDeckId) card = findCardInDeck(otherDeckId);
+      const canCreate = !deckScope || deckScope.has(deckId);
+      if (!canCreate && !card && !forced) continue;
 
-      // Create a card only when neither a forced answer nor an existing card is available
-      if (!forced && !card) {
-        const historySans = chess.history(); // SAN[] up to this position
+      if (canCreate && !card) {
         console.log('[scanGame] creating card for pathKey:', pathKey);
         try { onPosProgress?.({ posIdx, posTotal, fen, pathKey, creating: true }); } catch {}
-        const res = await runMakeCardWithMoves(historySans, config, signal);
+        const res = await runMakeCardWithMoves({
+          movesSAN: historySans,
+          config,
+          signal,
+          targetDeckId: deckId,
+          forcedAnswer: forced,
+          answerMode,
+          inferredAnswer: mostPlayedMove(moveCounts?.get(fenKey4(fen)), minimumPlays),
+        });
         if (!res.ok) {
           console.warn('[scanGame] make-card failed for pathKey');
-          return { created, stopped: true, cancelled: !!res.cancelled };
+          return { created, cancelled: !!res.cancelled };
         }
-        created += 1;
+        if (!res.skipped) created += 1;
         // Reload and find new card
         cardsCache = loadCardsArray();
-        card = findCardForPos();
+        card = findCardInDeck(deckId);
         if (!card) {
           console.warn('[scanGame] created card not found after reload');
-          return { created, stopped: true };
+          return { created };
         }
       }
 
-      // Compare user's played move to the card's expected answer
-      const nextSan = sans[i];
-      if (!nextSan) {
-        console.log('[scanGame] no user move after position; end of PGN');
-        break;
+      const cardAnswer = typeof card?.fields?.answer === 'string' ? card.fields.answer.trim() : '';
+      const expected = forced || cardAnswer;
+      if (!expected) return { created, unanswered: true, got: nextSan };
+      if (nextSan !== expected) {
+        console.log('[scanGame] deviation: expected', expected, 'got', nextSan, forced ? '(forced answer)' : '');
+        return { created, deviated: true, expected, got: nextSan, forced: !!forced };
       }
-
-      const answers = [];
-      if (forced) answers.push(forced);
-      const cardAnswer = (card && card.fields && typeof card.fields.answer === 'string') ? card.fields.answer.trim() : '';
-      if (cardAnswer) answers.push(cardAnswer);
-      const matches = answers.includes(nextSan);
-      const expected = answers[0] || cardAnswer || '';
-      if (!matches) {
-        console.log('[scanGame] deviation: expected one of', answers.join(', ') || '(none)', 'got', nextSan, forced ? '(forced answer)' : '');
-        return { created, stopped: true, deviated: true, expected, got: nextSan, forced: !!forced };
-      }
-
-      // Apply user's move
-      const mv1 = chess.move(nextSan);
-      i += 1;
-      if (!mv1) { console.warn('[scanGame] failed to apply expected move:', nextSan); return { created, stopped: true }; }
-
-      // Apply opponent reply if exists, then continue (next user review position)
-      if (i < sans.length) {
-        const oppSan = sans[i];
-        const mv2 = chess.move(oppSan);
-        if (!mv2) { console.warn('[scanGame] failed to apply opponent reply:', oppSan); return { created, stopped: true }; }
-        i += 1;
-        console.log('[scanGame] advanced with user move + opp reply');
-      }
+      if (answerMode === 'manual' && created) return { created };
     }
 
     console.log('[scanGame] finished game created=', created);
-    return { created, stopped: true };
+    return { created };
   }
 
   // Save Stockfish cardgen defaults from Settings
@@ -598,6 +574,7 @@ function registerIpc() {
     return loadAnswerOverrides();
   });
   ipcMain.handle('answers:saveAll', async (_evt, map) => {
+    if (activeAutoScan) return false;
     try {
       const prev = loadAnswerOverrides();
       const next = (map && typeof map === 'object') ? map : {};
@@ -688,6 +665,22 @@ function registerIpc() {
     return loadDeckLimits();
   });
 
+  let positionScanRunning = false;
+  ipcMain.handle('positions:scan', async (evt, options) => {
+    if (positionScanRunning) return { ok: false, message: 'A position scan is already running.' };
+    positionScanRunning = true;
+    try {
+      const databasePath = path.join(app.getPath('userData'), 'position-counts.sqlite');
+      return await scanAccountPositions(databasePath, options, (message) => {
+        if (!evt.sender.isDestroyed()) evt.sender.send('positions:progress', message);
+      });
+    } catch (error) {
+      return { ok: false, message: error.message || 'Position scan failed.' };
+    } finally {
+      positionScanRunning = false;
+    }
+  });
+
   // -------------------- Chess.com Auto-Scan --------------------
   ipcMain.on('autogen:cancel', (evt) => {
     if (activeAutoScan?.owner === evt.sender.id) activeAutoScan.controller.abort(new Error('Cancelled'));
@@ -702,6 +695,10 @@ function registerIpc() {
       try { evt.sender.send('autogen:done', { ok: false, message: 'Chess.com username is empty.' }); } catch {}
       return { ok: false, message: 'Chess.com username is empty.' };
     }
+    const deckScopeId = payload?.deckId ?? 'openings';
+    const selectedDecks = getAutoAddDeckScope(deckScopeId);
+    if (!selectedDecks) return { ok: false, message: 'Choose an available deck for Auto Add.' };
+    const deckScope = deckScopeId === 'openings' ? null : selectedDecks;
 
     const wc = evt.sender;
     const wcId = wc.id;
@@ -709,6 +706,9 @@ function registerIpc() {
     const signal = controller.signal;
     activeAutoScan = { owner: wcId, controller };
     const config = payload?.config && typeof payload.config === 'object' ? payload.config : undefined;
+    const answerMode = payload?.answerMode === 'inferred' || payload?.answerMode === 'manual' ? payload.answerMode : 'best';
+    const minimumPlays = Number.isSafeInteger(payload?.minimumPlays) && payload.minimumPlays >= 1 ? payload.minimumPlays : 1;
+    const moveCounts = answerMode === 'inferred' ? new Map() : null;
     let scannedCount = 0;
     let createdCount = 0;
     let finished = false;
@@ -755,26 +755,31 @@ function registerIpc() {
       console.log(`[scan] start username=${usernameLC} limit=${Number.isFinite(limit) && limit < Number.MAX_SAFE_INTEGER ? limit : 'unlimited'} range=${fromStr || '(-inf)'}..${toStr || '(+inf)'} wc=${wcId}`);
 
       const ledger = loadScannedLedger();
-      const userKey = `chesscom:${usernameLC}`;
-      const scannedMap = new Set(Object.keys(ledger[userKey]?.games || {}));
+      const userKey = `chesscom:${usernameLC}${deckScope ? `:deck:${deckScopeId}` : ''}`;
+      const overridesKey = answerOverridesKey(forcedMap);
+      const previousScan = ledger[userKey];
+      // Deviations recorded under an earlier answer list may now lead to more positions.
+      let ledgerDirty = previousScan?.overridesKey !== overridesKey;
+      const scannedMap = new Set(ledgerDirty ? [] : Object.keys(previousScan?.games || {}));
       const persistLedger = () => {
         const nextMap = {};
         for (const k of scannedMap) nextMap[k] = true;
-        ledger[userKey] = { games: nextMap, lastScan: new Date().toISOString() };
-        saveScannedLedger(ledger);
+        ledger[userKey] = { games: nextMap, lastScan: new Date().toISOString(), overridesKey };
+        if (saveScannedLedger(ledger)) ledgerDirty = false;
       };
-      let ledgerDirty = false;
 
       // Get monthly archives
+      if (moveCounts) emitProgress({ phase: 'history', message: 'Counting moves from your games...' });
       const archUrl = `https://api.chess.com/pub/player/${encodeURIComponent(usernameLC)}/games/archives`;
-      const arch = await fetchJson(archUrl, signal);
+      const arch = await fetchArchiveJson(archUrl, signal);
       const months = Array.isArray(arch?.archives) ? arch.archives.slice().reverse() : []; // newest first
       console.log(`[scan] archives=${months.length}`);
 
       // Collect up to N most recent unscanned games
       const queue = [];
+      const seenGames = new Set();
       for (const mUrl of months) {
-        if (queue.length >= limit || signal.aborted) break;
+        if ((!moveCounts && queue.length >= limit) || signal.aborted) break;
         console.log(`[scan] fetch month: ${mUrl}`);
         const mMatch = /\/(\d{4})\/(\d{2})$/.exec(mUrl);
         const mYear = mMatch ? Number(mMatch[1]) : null;
@@ -786,9 +791,10 @@ function registerIpc() {
         if (fromTs && monthEnd && monthEnd < fromTs) break; // archives are newest-first
         let monthData;
         try {
-          monthData = await fetchJson(mUrl, signal);
+          monthData = await fetchArchiveJson(mUrl, signal);
         } catch (e) {
           signal.throwIfAborted();
+          if (moveCounts) throw e;
           console.warn('[scan] failed month fetch:', mUrl, e?.message || e);
           continue;
         }
@@ -801,14 +807,27 @@ function registerIpc() {
         games.sort((a, b) => (b?.end_time || 0) - (a?.end_time || 0));
         console.log(`[scan] month games: all=${(monthData?.games||[]).length} filtered=${games.length}`);
         for (const g of games) {
-          if (queue.length >= limit) break;
+          if (!moveCounts && queue.length >= limit) break;
           const gameKey = String(g?.url || g?.uuid || '').trim();
-          if (!gameKey) continue;
-          if (scannedMap.has(gameKey)) continue; // already scanned
+          if (!gameKey || seenGames.has(gameKey)) continue;
           const endTs = Number(g?.end_time) ? Number(g.end_time) * 1000 : null;
           if (fromTs && endTs && endTs < fromTs) continue;
           if (toTs && endTs && endTs > toTs) continue;
-          queue.push(g);
+          seenGames.add(gameKey);
+          const canQueue = queue.length < limit && !scannedMap.has(gameKey);
+          if (!canQueue && !moveCounts) continue;
+          let replay;
+          if (moveCounts || deckScope) {
+            if (seenGames.size % 25 === 0) await setImmediate();
+            signal.throwIfAborted();
+            replay = readGameForUser(g, usernameLC, gameKey);
+            // Inference uses the selected account's whole timeframe.
+            if (moveCounts && replay) countPlayedMoves(moveCounts, replay);
+          }
+          const matchesScope = !deckScope || replay?.moves.some(move => move.color === replay.userColor && deckScope.has(move.deckId));
+          if (canQueue && matchesScope) {
+            queue.push(replay === undefined ? { gameKey, game: g } : { gameKey, replay });
+          }
         }
         console.log(`[scan] queue size so far=${queue.length}`);
       }
@@ -820,21 +839,21 @@ function registerIpc() {
       emitProgress({ phase: 'start', total: queue.length, message: startMessage });
 
       let idx = 0;
-      for (const g of queue) {
+      for (const { gameKey, game, replay } of queue) {
         if (signal.aborted) break;
-        const gameKey = String(g?.url || g?.uuid || '').trim();
-        console.log(`[scan] process ${idx + 1}/${queue.length}: ${gameKey}`);
+        const gameNumber = idx + 1;
+        const gameLabel = `game ${gameNumber}/${queue.length}`;
+        console.log(`[scan] process ${gameNumber}/${queue.length}: ${gameKey}`);
 
         // game-start tick (1-based for UI alignment with logs)
-        emitProgress({ phase: 'game', index: idx + 1, total: queue.length, url: gameKey, message: `Scanning game ${idx + 1}/${queue.length}` });
+        emitProgress({ phase: 'game', index: gameNumber, total: queue.length, url: gameKey, message: `Scanning ${gameLabel}` });
 
-        const res = await scanOneGameForUser(g, usernameLC, ({ posIdx, posTotal, fen, pathKey, creating }) => {
-          // Keep progress/game counters stable while still emitting per-move detail
-          const gameNumber = idx + 1;
+        const gameReplay = replay === undefined ? readGameForUser(game, usernameLC, gameKey) : replay;
+        const res = await scanOneGameForUser(gameKey, gameReplay, ({ posIdx, posTotal, fen, pathKey, creating }) => {
           const phase = creating ? 'creating' : 'position';
           const message = creating
-            ? `Creating card in game ${gameNumber}/${queue.length}`
-            : `Evaluating move in game ${gameNumber}/${queue.length}`;
+            ? `Creating card in ${gameLabel}`
+            : `Evaluating move in ${gameLabel}`;
           emitProgress({
             phase,
             index: gameNumber,
@@ -847,7 +866,7 @@ function registerIpc() {
             creating,
             message
           });
-        }, forcedMap, config, signal);
+        }, { forcedMap, config, signal, answerMode, moveCounts, minimumPlays, deckScope });
 
         // game-done tick
         const deviated = !!res?.deviated;
@@ -862,14 +881,15 @@ function registerIpc() {
           scannedCount += 1;
           if (ledgerDirty) persistLedger();
         }
-        const gameMessage = res?.cancelled
-          ? `Cancelled during game ${idx + 1}/${queue.length}`
-          : deviated
-            ? `Deviation in game ${idx + 1}/${queue.length}; moving to next game.`
-            : `Finished game ${idx + 1}/${queue.length}`;
+        const nextGame = gameNumber < queue.length ? ' Moving to the next game.' : '';
+        let gameMessage = `Finished ${gameLabel}.`;
+        if (cancelledGame) gameMessage = `Cancelled during ${gameLabel}.`;
+        else if (deviated) gameMessage = `Incorrect move in ${gameLabel}.${nextGame}`;
+        else if (res?.unanswered) gameMessage = `No answer assigned in ${gameLabel}.${nextGame}`;
+        else if (res?.skipped) gameMessage = `Skipped ${gameLabel}.${nextGame}`;
         emitProgress({
           phase: 'game:done',
-          index: idx + 1,
+          index: gameNumber,
           total: queue.length,
           url: gameKey,
           message: gameMessage,
@@ -882,7 +902,7 @@ function registerIpc() {
         if (cancelledGame) break;
 
         idx += 1;
-        await sleep(50);
+        if (idx < queue.length) await sleep(50);
       }
 
       // Persist ledger
@@ -989,6 +1009,26 @@ function registerIpc() {
     } catch (e) {
       console.error('[cards:importFromFile] failed:', e);
       return { ok: false, message: e?.message || 'Import failed' };
+    }
+  });
+
+  ipcMain.handle('cards:setAnswer', async (_evt, { id, previous, next }) => {
+    try {
+      const arr = loadCardsArray();
+      const fields = arr.find(card => card?.id === id)?.fields;
+      const keys = ['answer', 'answerFen', 'eval', 'otherAnswers'];
+      if (!fields || !previous || fields.fen !== previous.fen || !next?.answer) return false;
+      if (keys.some(key => JSON.stringify(fields[key]) !== JSON.stringify(previous[key]))) return false;
+
+      for (const key of keys) {
+        if (next[key] === undefined) delete fields[key];
+        else fields[key] = next[key];
+      }
+      saveCardsArray(arr);
+      return true;
+    } catch (e) {
+      console.error('[cards:setAnswer] failed:', e);
+      return false;
     }
   });
 

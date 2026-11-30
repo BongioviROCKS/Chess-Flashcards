@@ -1,4 +1,6 @@
-import type { Card } from '../data/types';
+import type { Card, CardFields } from '../data/types';
+import type { AnswerUpdate } from '../data/cardAnswers';
+import type { AutoAddAnswerMode } from '../state/settings';
 
 export type CardgenArgs = {
   movesSAN?: string[];
@@ -29,6 +31,9 @@ export type AutoAddOptions = {
   fromDate?: string;
   toDate?: string;
   config?: CardgenArgs['config'];
+  answerMode?: AutoAddAnswerMode;
+  minimumPlays?: number;
+  deckId?: string;
 };
 export type AutoAddProgress = {
   phase?: string;
@@ -48,6 +53,13 @@ export type AutoAddProgress = {
   forced?: boolean;
 };
 type AutoAddResult = { ok: boolean; message?: string; scanned?: number; created?: number; cancelled?: boolean };
+
+export type PositionScanOptions = {
+  provider: 'chesscom' | 'lichess';
+  username: string;
+  fromDate: string;
+  toDate: string;
+};
 
 declare global {
   interface Window {
@@ -79,6 +91,11 @@ declare global {
       onDone: (cb: (r: AutoAddResult) => void) => () => void;
     };
 
+    positions?: {
+      scan: (options: PositionScanOptions) => Promise<{ ok: boolean; message: string }>;
+      onProgress: (callback: (message: string) => void) => () => void;
+    };
+
     answers?: {
       readAll: () => Promise<Record<string, string | { move: string; pgn?: string }>>;
       saveAll: (map: Record<string, string | { move: string; pgn?: string }>) => Promise<boolean>;
@@ -89,6 +106,7 @@ declare global {
       readOne: (id: string) => Promise<Card | null>;
       update: (card: Card) => Promise<boolean>;
       create?: (card: Card) => Promise<boolean>;
+      setAnswer: (id: string, previous: CardFields, next: AnswerUpdate) => Promise<boolean>;
       setDue?: (id: string, due: string | 'new' | undefined) => Promise<boolean>;
       exportToDownloads?: () => Promise<{ ok: boolean; path?: string; message?: string }>;
       exportJsonToDownloads?: (cards: any[], name?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;

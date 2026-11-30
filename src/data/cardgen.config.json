@@ -1,7 +1,7 @@
 {
   "otherAnswersAcceptance": 0.5,
-  "maxOtherAnswerCount": 3,
-  "depth": 20,
+  "maxOtherAnswerCount": 10,
+  "depth": 36,
   "threads": 1,
   "hash": 1024
 }

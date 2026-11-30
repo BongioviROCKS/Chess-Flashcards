@@ -1,8 +1,9 @@
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { getDeckById, getDeckPath, getDeckPathNames } from '../decks';
-import { getDueCardsForDeck, getCardDue, allCards } from '../data/cardStore';
+import { getDeckById, getDeckPath } from '../decks';
+import { getCard, getCardDue, setCardAnswer } from '../data/cardStore';
+import { getAnswerOptions } from '../data/cardAnswers';
 import { planQueueForDeck } from '../state/deckLimits';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useKeybinds, KeyAction } from '../context/KeybindsProvider';
 import BoardPlayer from '../components/BoardPlayer';
 import { Chess } from 'chess.js';
@@ -60,6 +61,10 @@ function isBlackDeckId(deckId?: string) {
 }
 
 type LastMove = { from: string; to: string; san: string } | null;
+type ReviewSide =
+  | { kind: 'front' }
+  | { kind: 'picker'; saving?: boolean; error?: string }
+  | { kind: 'back'; shownAt: number };
 
 export default function ReviewPage() {
   const { deckId } = useParams<{ deckId: string }>();
@@ -69,16 +74,18 @@ export default function ReviewPage() {
   const { settings } = useSettings();
   const { binds } = useKeybinds();
 
-  // force re-render after marking a card reviewed or undoing
-  const [, setBump] = useState(0);
-  const bump = () => setBump(v => v + 1);
-
   const [queueIds, setQueueIds] = useState<string[]>(() => (deckId ? planQueueForDeck(deckId).ids : []));
-  const [currentId, setCurrentId] = useState<string | null>(() => (deckId ? (planQueueForDeck(deckId).ids[0] ?? null) : null));
-  const [showBack, setShowBack] = useState(false);
+  const [side, setSide] = useState<ReviewSide>({ kind: 'front' });
   const [flipped, setFlipped] = useState(false);
-  const [answerShownAt, setAnswerShownAt] = useState<number | null>(null);
-  const current = useMemo(() => (currentId ? (allCards().find(c => c.id === currentId) ?? null) : null), [currentId]);
+  const current = getCard(queueIds[0]);
+  const hasAnswer = !!current?.fields.answer?.trim();
+  const canSetAnswer = !!current && (!hasAnswer || (current.due === 'new' && !getMeta(current.id)?.reps));
+  const pickerOpen = side.kind === 'picker';
+  const showBack = side.kind === 'back';
+  const savingAnswer = pickerOpen && side.saving;
+  const answerOptions = current && pickerOpen ? getAnswerOptions(current.fields) : [];
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const setAnswerButtonRef = useRef<HTMLButtonElement>(null);
 
   const deckPathParts = useMemo(() => {
     const idFor = current?.deck || deckId || null;
@@ -86,13 +93,14 @@ export default function ReviewPage() {
   }, [current, deckId]);
   const title = useMemo(() => (deckPathParts.length ? deckPathParts[deckPathParts.length - 1].name : (deck ? deck.name : deckId)), [deckPathParts, deck, deckId]);
 
-  // Rebuild queue whenever deck changes or refresh is requested
   useEffect(() => {
-    const plan = deckId ? planQueueForDeck(deckId) : { ids: [] } as any;
-    setQueueIds(plan.ids);
-    setCurrentId(plan.ids[0] ?? null);
-    setShowBack(false);
+    setQueueIds(deckId ? planQueueForDeck(deckId).ids : []);
+    setSide({ kind: 'front' });
   }, [deckId]);
+
+  useEffect(() => {
+    if (pickerOpen) pickerRef.current?.focus();
+  }, [pickerOpen]);
 
   // Orientation based on the *card* deck (so Openings mixes flip per card)
   const orientation: 'white' | 'black' = useMemo(() => {
@@ -107,7 +115,7 @@ export default function ReviewPage() {
 
   // Build BACK frames & lastMoves
   const backFramesInfo = useMemo((): { frames: string[]; startIndex: number; moves: LastMove[] } => {
-    if (!current) return { frames: [START_FEN], startIndex: 0, moves: [null] };
+    if (!current || !showBack) return { frames: [START_FEN], startIndex: 0, moves: [null] };
     const reviewFenFull = ensureFullFen(current.fields.fen);
     const reviewKey = fenKey(current.fields.fen);
 
@@ -129,18 +137,21 @@ export default function ReviewPage() {
     }
 
     // 2) Answer + example line frames (with move metadata)
-    const ans = current.fields.answer || '';
+    const ans = current.fields.answer?.trim();
     const pv = current.fields.exampleLine || [];
-    const backSan = (pv.length && pv[0] === ans) ? pv : (ans ? [ans, ...pv] : pv);
-
     const chessBack = new Chess(reviewFenFull);
+    const startsWithDifferentAnswer = pv[0] && pv[0] !== ans && chessBack.moves().includes(pv[0]);
+    const backSan = !ans ? [] : pv[0] === ans ? pv : [ans, ...(startsWithDifferentAnswer ? [] : pv)];
     const answerAndBeyond: string[] = [];
     const answerMoves: LastMove[] = [];
     for (const san of backSan) {
-      const mv = chessBack.move(san);
-      if (!mv) break;
-      answerAndBeyond.push(chessBack.fen());
-      answerMoves.push({ from: mv.from, to: mv.to, san: mv.san });
+      try {
+        const mv = chessBack.move(san);
+        answerAndBeyond.push(chessBack.fen());
+        answerMoves.push({ from: mv.from, to: mv.to, san: mv.san });
+      } catch {
+        break;
+      }
     }
 
     const frames = [...frontFrames, ...answerAndBeyond];
@@ -151,64 +162,81 @@ export default function ReviewPage() {
       : Math.max(0, frontFrames.length - 1);
 
     return { frames, startIndex, moves };
-  }, [current]);
+  }, [current, showBack]);
 
   // --- Handlers ---
   const handleBack = () => navigate('/');
 
   const handleShowAnswer = () => {
-    setShowBack(true);
-    setAnswerShownAt(Date.now());
+    setSide({ kind: 'back', shownAt: Date.now() });
+  };
+
+  const closeAnswerPicker = () => {
+    setSide({ kind: 'front' });
+    setAnswerButtonRef.current?.focus();
+  };
+
+  const chooseAnswer = async (move: string) => {
+    if (!current || !canSetAnswer || !pickerOpen || savingAnswer) return;
+    if (move === current.fields.answer?.trim()) {
+      handleShowAnswer();
+      return;
+    }
+
+    const pending = { kind: 'picker', saving: true } as const;
+    setSide(pending);
+    try {
+      await setCardAnswer(current, move);
+      const shownAt = Date.now();
+      setSide(active => active === pending ? { kind: 'back', shownAt } : active);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save the answer.';
+      setSide(active => active === pending ? { kind: 'picker', error: message } : active);
+    }
   };
   const handleFlip = () => setFlipped(f => !f);
 
   const completeReview = (grade: 'again' | 'hard' | 'good' | 'easy') => {
-    if (!current) return;
+    if (!current || side.kind !== 'back') return;
     const prevDue = getCardDue(current.id);
     const prevSched = getMeta(current.id);
-    const dur = (answerShownAt && answerShownAt > 0) ? (Date.now() - answerShownAt) : undefined;
+    const dur = Date.now() - side.shownAt;
     const { newDue, newMeta } = schedule(current.id, grade, { durationMs: dur });
 
-    // Record undo step with scheduler snapshot (cast to tolerate optional fields)
     pushReviewUndoStep({
       cardId: current.id,
       prevDue,
       newDue,
       deckId,
-      prevSched: prevSched as any,
-      newSched: newMeta as any,
-    } as any);
+      prevSched,
+      newSched: newMeta,
+    });
 
     // Recompute queue after scheduling (and clear back)
-    const plan = deckId ? planQueueForDeck(deckId) : { ids: [] } as any;
-    setQueueIds(plan.ids);
-    setCurrentId(plan.ids[0] ?? null);
-    setShowBack(false);
-    setAnswerShownAt(null);
-    bump();
+    setQueueIds(deckId ? planQueueForDeck(deckId).ids : []);
+    setSide({ kind: 'front' });
   };
 
   const performUndo = () => {
     const step = undoLast();
     if (!step) return;
     // Restore scheduler state if present
-    if ((step as any).prevSched) {
-      restoreSchedule(step.cardId, (step as any).prevSched, step.prevDue);
+    if (step.prevSched || step.newSched) {
+      restoreSchedule(step.cardId, step.prevSched, step.prevDue);
     }
     // Rebuild queue and clear back
-    const plan = deckId ? planQueueForDeck(deckId) : { ids: [] } as any;
-    setQueueIds(plan.ids);
-    setCurrentId(plan.ids[0] ?? null);
-    setShowBack(false);
-    bump();
+    setQueueIds(deckId ? planQueueForDeck(deckId).ids : []);
+    setSide({ kind: 'front' });
   };
 
   // --- Keybinds: Review actions (context-aware) ---
   useReviewKeybinds({
     isFront: !showBack,
-    enabled: !!current || canUndo(),
+    enabled: !savingAnswer && (!!current || canUndo()),
     front: {
-      showAnswer: handleShowAnswer,
+      showAnswer: current && !pickerOpen
+        ? (hasAnswer ? handleShowAnswer : () => setSide({ kind: 'picker' }))
+        : undefined,
     },
     back: {
       again: () => completeReview('again'),
@@ -253,7 +281,7 @@ export default function ReviewPage() {
             <button
               className="button"
               onClick={performUndo}
-              disabled={!canUndo()}
+              disabled={savingAnswer || !canUndo()}
               title={`Undo last review${keysFor('review.undo') ? ` (${keysFor('review.undo')})` : ''}`}
             >
               Undo
@@ -262,7 +290,7 @@ export default function ReviewPage() {
             <button
               className="button"
               onClick={() => { if (current) navigate(`/edit/${current.id}`, { state: { card: current, from: 'review' } }); }}
-              disabled={!current}
+              disabled={!current || savingAnswer}
               title="Edit this card"
             >
               Edit
@@ -272,7 +300,7 @@ export default function ReviewPage() {
         </div>
 
         <div className="grid" style={{ padding: 8 }}>
-          {queueIds.length === 0 ? (
+          {!current ? (
             <div className="sub">There are no more cards to review for the day in this deck.</div>
           ) : (
             <>
@@ -280,11 +308,11 @@ export default function ReviewPage() {
                 <>
                   {/* FRONT */}
                   <BoardPlayer
-                    key={`front-${current!.id}-${frontStartAt}-${orientation}`}
+                    key={`front-${current.id}-${frontStartAt}-${orientation}`}
                     mode="pgn"
-                    pgn={current!.fields.moveSequence}
-                    targetFen={current!.fields.fen}
-                    reviewFen={current!.fields.fen}
+                    pgn={current.fields.moveSequence}
+                    targetFen={current.fields.fen}
+                    reviewFen={current.fields.fen}
                     includeInitialFrame={true}
                     size={420}
                     startAt={frontStartAt}
@@ -303,29 +331,62 @@ export default function ReviewPage() {
                   </div>
 
                   <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-                    <button className="button secondary" onClick={handleShowAnswer} title={`Show Answer${keysFor('review.showAnswer') ? ` (${keysFor('review.showAnswer')})` : ''}`}>
-                      Show Answer
-                    </button>
+                    {hasAnswer && (
+                      <button className="button secondary" onClick={handleShowAnswer} disabled={savingAnswer} title={`Show Answer${keysFor('review.showAnswer') ? ` (${keysFor('review.showAnswer')})` : ''}`}>
+                        Show Answer
+                      </button>
+                    )}
+                    {canSetAnswer && (
+                      <button
+                        ref={setAnswerButtonRef}
+                        className="button secondary"
+                        data-native-key-activation
+                        aria-expanded={pickerOpen}
+                        disabled={savingAnswer}
+                        onClick={pickerOpen ? closeAnswerPicker : () => setSide({ kind: 'picker' })}
+                      >
+                        Set Answer
+                      </button>
+                    )}
                   </div>
+                  {pickerOpen && (
+                    <div ref={pickerRef} className="grid" role="group" aria-label="Choose an answer" tabIndex={-1} data-native-key-activation>
+                      <div className="sub" style={{ textAlign: 'center' }}>
+                        {answerOptions.length > 0 ? 'Choose an answer' : 'This card has no answer options.'}
+                      </div>
+                      <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                        {answerOptions.map(option => (
+                          <button key={option.move} className="button" onClick={() => void chooseAnswer(option.move)} disabled={savingAnswer}>
+                            {option.move}
+                            {option.eval && <span>{formatEvalWhiteCentric(option.eval, current.fields.fen)}</span>}
+                            {option.move === current.fields.answer?.trim() && <span>(current)</span>}
+                          </button>
+                        ))}
+                        <button className="button secondary" onClick={closeAnswerPicker} disabled={savingAnswer}>Cancel</button>
+                      </div>
+                      {savingAnswer && <div className="sub" role="status" style={{ textAlign: 'center' }}>Saving answer…</div>}
+                      {side.error && <div role="alert" style={{ textAlign: 'center' }}>{side.error}</div>}
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
                   {/* BACK */}
                   <BoardPlayer
-                    key={`back-${current!.id}-${orientation}`}
+                    key={`back-${current.id}-${orientation}`}
                     mode="frames"
                     frames={backFramesInfo.frames}
                     startIndex={backFramesInfo.startIndex}
                     frameMoves={backFramesInfo.moves}
-                    reviewFen={current!.fields.fen}
+                    reviewFen={current.fields.fen}
                     size={420}
                     orientation={orientation}
                     showMoveLabel={true}
                     onFlip={handleFlip}
                   />
                   <div className="sub" style={{ textAlign: 'center' }}>
-                    Best: <strong>{current?.fields.answer || '(unknown)'}</strong>
-                    {current?.fields.eval ? (
+                    Answer: <strong>{current.fields.answer}</strong>
+                    {current.fields.eval ? (
                       <>
                         &nbsp;•&nbsp; Eval:{' '}
                         <strong>{formatEvalWhiteCentric(current.fields.eval, current.fields.fen)}</strong>

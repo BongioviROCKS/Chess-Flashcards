@@ -27,12 +27,22 @@ try {
     },
   });
 
+  contextBridge.exposeInMainWorld('positions', {
+    scan: (options) => ipcRenderer.invoke('positions:scan', options),
+    onProgress: (callback) => {
+      const listener = (_event, message) => callback(message);
+      ipcRenderer.on('positions:progress', listener);
+      return () => ipcRenderer.removeListener('positions:progress', listener);
+    },
+  });
+
   // Cards file I/O
   contextBridge.exposeInMainWorld('cards', {
     readAll: () => ipcRenderer.invoke('cards:readAll'),
     readOne: (id)   => ipcRenderer.invoke('cards:readOne', id),
     update:  (card) => ipcRenderer.invoke('cards:update', card),
     create:  (card) => ipcRenderer.invoke('cards:create', card),
+    setAnswer: (id, previous, next) => ipcRenderer.invoke('cards:setAnswer', { id, previous, next }),
     setDue:  (id, due) => ipcRenderer.invoke('cards:setDue', { id, due }),
     exportToDownloads: () => ipcRenderer.invoke('cards:exportToDownloads'),
     exportJsonToDownloads: (cards, name) => ipcRenderer.invoke('cards:exportJsonToDownloads', { cards, name }),

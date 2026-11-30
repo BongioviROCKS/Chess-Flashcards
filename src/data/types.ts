@@ -14,11 +14,11 @@ export type EvalInfo = {
  *  - fen: review FEN
  *
  * Back inputs:
- *  - answer: best move (SAN)
- *  - answerFen?: FEN after best move (optional)
+ *  - answer: selected move (SAN, empty if unassigned)
+ *  - answerFen?: FEN after the selected move
  *  - eval?: engine evaluation (stored raw; UI renders white-centric)
  *  - exampleLine?: SAN[] from review FEN
- *  - otherAnswers?: SAN[] alternatives
+ *  - otherAnswers?: alternative SAN moves with optional evaluations
  *
  * Lineage (new model):
  *  - depth: move number per spec (derived from plies)

@@ -174,7 +174,7 @@ function formatValue(val, indent = 0, keyCtx = '') {
     if (keyCtx === 'eval' || keyCtx === 'input' || keyCtx === 'configUsed' || keyCtx === 'engineBest' || keyCtx === 'forced') {
       return inlineJsonObject(val);
     }
-    const keys = Object.keys(val);
+    const keys = Object.keys(val).filter(key => val[key] !== undefined);
     const lines = keys.map((k) => {
       const v = val[k];
       const vStr = formatValue(v, indent + 2, k);
@@ -206,7 +206,6 @@ function loadAnswerOverrides() {
     return {};
   }
 }
-const OVR = loadAnswerOverrides();
 
 // ---------- PGN / moves ----------
 function pgnToSANArray(pgn) {
@@ -387,12 +386,14 @@ function findParentForPath(cards, childSans) {
   if (!Array.isArray(childSans) || childSans.length < 2) return null; // depth-1 white/black => no parent
   const parentSans = childSans.slice(0, -2).join(' ');
   const parentPlayed = childSans[childSans.length - 2]; // parent's best move that child followed
+  let archivedParent = null;
   for (const c of cards) {
     if ((c?.fields?.moveSequence || '') === parentSans && c?.fields?.answer === parentPlayed) {
-      return c;
+      if (!c.tags?.includes('Archived')) return c;
+      archivedParent ??= c;
     }
   }
-  return null;
+  return archivedParent;
 }
 
 // ---------- Display helpers ----------
@@ -442,6 +443,11 @@ export async function createCard({
   config = undefined,
   resolveEngine = {},
   duplicateStrategy = 'skip',
+  targetDeckId = undefined,
+  forcedAnswer = undefined,
+  includeArchived = true,
+  answerMode = 'best',
+  inferredAnswer = '',
   saveCard = true,
   signal = undefined,
   tags = undefined
@@ -466,12 +472,15 @@ export async function createCard({
   const review = (typeof fen === 'string' && fen.trim())
     ? buildReviewFromFEN(fen)
     : buildReviewFromSANs(sans);
+  if (targetDeckId) review.deckId = targetDeckId;
   const { fen: reviewFEN, fenFull: reviewFenFull, deckId, depthMove } = review;
   const reviewFenLoad = reviewFenFull || ensureFullFen(reviewFEN);
 
   let arr = saveCard ? loadCardsArray() : [];
   const pathKey = sans.join(' ');
-  const findDuplicate = cards => cards.find(c => c?.fields?.moveSequence === pathKey && c?.deck === deckId);
+  const canReuse = c => c?.deck === deckId && (includeArchived || !c?.tags?.includes('Archived'));
+  const findDuplicate = cards => cards.find(c => canReuse(c) && c?.fields?.moveSequence === pathKey
+    && (!forcedAnswer || fenKey4(c.fields.fen) === reviewFEN));
 
   // Stockfish config
   const baseCfg = loadConfig();
@@ -509,10 +518,21 @@ export async function createCard({
 
   // Transposition-aware; run engine only if needed or forced
   const key4 = fenKey4(reviewFEN);
-  const findSameFenCards = cards => cards.filter(c => c?.deck === deckId && fenKey4(c?.fields?.fen) === key4);
+  const findSameFenCards = cards => cards.filter(c => canReuse(c) && fenKey4(c?.fields?.fen) === key4);
   let sameFenCards = findSameFenCards(arr);
-  const forceEntry = OVR[key4] ?? OVR[reviewFEN];
-  const forcedSAN = (typeof forceEntry === 'string') ? String(forceEntry) : (forceEntry && typeof forceEntry === 'object' ? String(forceEntry.move || '') : undefined);
+  let forcedSAN = forcedAnswer;
+  if (forcedSAN === undefined) {
+    const overrides = loadAnswerOverrides();
+    const entry = overrides[key4] ?? overrides[reviewFenLoad];
+    const move = typeof entry === 'string' ? entry : entry?.move;
+    if (move) {
+      try { forcedSAN = new Chess(reviewFenLoad).move(move.trim()).san; } catch {}
+    }
+  }
+  const chooseFromAlternatives = !forcedSAN && (answerMode === 'inferred' || answerMode === 'manual');
+  if (chooseFromAlternatives && sameFenCards.length) {
+    return { ok: true, skipped: true, deckId, existingId: sameFenCards[0].id };
+  }
   let infos = [];
   let engineMs = 0;
   const shouldRunEngine = !!overwriteId || !sameFenCards.length || !!forcedSAN;
@@ -525,7 +545,7 @@ export async function createCard({
       // The deck may have changed in Collection or another workflow while the engine was running.
       arr = loadCardsArray();
       sameFenCards = findSameFenCards(arr);
-      const duplicate = findDuplicate(arr);
+      const duplicate = findDuplicate(arr) ?? (chooseFromAlternatives ? sameFenCards[0] : undefined);
       if (duplicate && duplicateStrategy !== 'overwrite' && duplicateStrategy !== 'keep-both') {
         return { ok: true, skipped: true, deckId, existingId: duplicate.id };
       }
@@ -677,12 +697,7 @@ export async function createCard({
       },
       engineTimeMs: engineMs,
       engineBest: bestAnswerSAN ? { move: bestAnswerSAN, eval: bestEval } : undefined,
-      forced: (() => {
-        const v = OVR[key4] ?? OVR[reviewFEN];
-        if (!v) return null; // include key with null when not forced
-        const move = (typeof v === 'string') ? v : (v && v.move) ? v.move : undefined;
-        return move ? { move } : null;
-      })(),
+      forced: forcedSAN ? { move: forcedSAN } : null,
     };
     try {
       criteria.enginePath = resolveEnginePath(resolveEngine);
@@ -714,8 +729,7 @@ export async function createCard({
 
   // Apply forced/anchor answer selection and transposition rules
   try {
-    const chosenForced = (() => { const v = OVR[key4] ?? OVR[reviewFEN]; if (!v) return ''; if (typeof v === 'string') return v; if (typeof v === 'object') return v.move || ''; return ''; })();
-    const chosen = ( chosenForced || (sameFenCards[0]?.fields?.answer) || bestAnswerSAN || '' ).trim();
+    const chosen = (forcedSAN || sameFenCards[0]?.fields?.answer || bestAnswerSAN || '').trim();
     if (chosen && card.fields.answer !== chosen) {
       card.fields.answer = chosen;
       try {
@@ -723,14 +737,6 @@ export async function createCard({
         const mvX = chessX.move(chosen, { sloppy: true });
         if (mvX) card.fields.answerFen = chessX.fen();
       } catch {}
-    }
-    // If a forced answer is applied and it's not the engine's best, include the best in otherAnswers
-    if (chosenForced && bestAnswerSAN && chosen !== bestAnswerSAN) {
-      const list = Array.isArray(card.fields.otherAnswers) ? card.fields.otherAnswers : [];
-      const alreadyHasBest = list.some(o => (typeof o === 'string' ? o : o?.move) === bestAnswerSAN);
-      if (!alreadyHasBest) {
-        card.fields.otherAnswers = [{ move: bestAnswerSAN, eval: bestEval }, ...list];
-      }
     }
     if ((!infos || !infos.length) && sameFenCards.length) {
       const anchor = sameFenCards[0];
@@ -741,6 +747,13 @@ export async function createCard({
       if ((!card.fields.exampleLine || !card.fields.exampleLine.length) && Array.isArray(anchor?.fields?.exampleLine)) {
         card.fields.exampleLine = [...anchor.fields.exampleLine];
       }
+    }
+    if (forcedSAN) {
+      const alternatives = card.fields.otherAnswers.filter(option => option?.move !== forcedSAN);
+      if (bestAnswerSAN && bestAnswerSAN !== forcedSAN && !alternatives.some(option => option?.move === bestAnswerSAN)) {
+        alternatives.unshift({ move: bestAnswerSAN, eval: bestEval });
+      }
+      card.fields.otherAnswers = alternatives;
     }
     if (sameFenCards.length) {
       let mutated = false;
@@ -758,6 +771,15 @@ export async function createCard({
       if (mutated) saveCardsArray(arr);
     }
   } catch {}
+
+  if (chooseFromAlternatives) {
+    const selected = answerMode === 'inferred' ? fields.otherAnswers.find(option => option.move === inferredAnswer) : undefined;
+    fields.answer = selected?.move || '';
+    fields.otherAnswers = fields.otherAnswers.filter(option => option !== selected);
+    if (bestAnswerSAN) fields.otherAnswers.unshift({ move: bestAnswerSAN, eval: bestEval });
+    fields.answerFen = selected ? new Chess(reviewFenLoad).move(selected.move).after : undefined;
+    fields.eval = selected?.eval;
+  }
 
   // If we found a parent, add this card id to its children (dedup)
   if (parentId) {

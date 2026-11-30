@@ -1,13 +1,17 @@
-import { useState } from 'react';
-import { Deck, getChildrenOf, getDeckById } from '../decks';
+import { useId, useState } from 'react';
+import { Deck, getChildrenOf, getDeckById, getDeckPath } from '../decks';
 import { useNavigate } from 'react-router-dom';
 import { getDueCountForDeck } from '../data/cardStore';
 
-type Props = { rootId: string };
+type Props = {
+  rootId: string;
+  selection?: { value: string; onChange: (id: string) => void; rootLabel: string };
+};
 
-export default function DeckTree({ rootId }: Props) {
+export default function DeckTree({ rootId, selection }: Props) {
   const navigate = useNavigate();
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const groupName = useId();
+  const [expanded, setExpanded] = useState(() => new Set(getDeckPath(selection?.value).slice(0, -1).map(deck => deck.id)));
 
   const toggle = (id: string) =>
     setExpanded(prev => {
@@ -16,46 +20,51 @@ export default function DeckTree({ rootId }: Props) {
       return next;
     });
 
-  const NodeRow = ({ deck, depth = 0 }: { deck: Deck; depth?: number }) => {
+  const renderDeck = (deck: Deck, depth = 0) => {
     const kids = getChildrenOf(deck.id);
     const isBranch = kids.length > 0;
     const isOpen = expanded.has(deck.id);
-    const due = getDueCountForDeck(deck.id, true);
+    const name = selection && deck.id === rootId ? selection.rootLabel : deck.name;
 
     return (
-      <div className="grid" style={{ paddingLeft: 12 + depth * 18 }}>
+      <div key={deck.id} className="grid" style={{ paddingLeft: selection ? (depth ? 18 : 0) : 12 + depth * 18 }}>
         <div
           className="row"
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingRight: 16, gap: 16 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
             {isBranch ? (
-              <button className="icon-btn" aria-label={isOpen ? 'Collapse' : 'Expand'} onClick={() => toggle(deck.id)} title={isOpen ? 'Collapse' : 'Expand'}>
+              <button type="button" className="icon-btn" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${name}`} onClick={() => toggle(deck.id)} title={isOpen ? 'Collapse' : 'Expand'}>
                 {isOpen ? '▾' : '▸'}
               </button>
             ) : (
               <span style={{ width: 24 }} />
             )}
-            <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{deck.name}</div>
+            {selection ? (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, cursor: 'pointer' }}>
+                <input type="radio" name={groupName} value={deck.id} checked={selection.value === deck.id} onChange={() => selection.onChange(deck.id)} />
+                {name}
+              </label>
+            ) : (
+              <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</div>
+            )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
+          {!selection && <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
             <span title="Cards due today" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 28, height: 28, padding: '0 8px', borderRadius: 999, fontWeight: 700, fontSize: 12, border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.04)', color: 'var(--text)' }}>
-              {due}
+              {getDueCountForDeck(deck.id, true)}
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="button" onClick={() => navigate(`/review/${deck.id}`)}>Review</button>
               {/* Changed to primary style to match Review button */}
               <button className="button" onClick={() => navigate(`/manage/${deck.id}`)}>Manage</button>
             </div>
-          </div>
+          </div>}
         </div>
 
         {isBranch && isOpen && (
           <div className="grid">
-            {kids.map(child => (
-              <NodeRow key={child.id} deck={child} depth={depth + 1} />
-            ))}
+            {kids.map(child => renderDeck(child, depth + 1))}
           </div>
         )}
       </div>
@@ -64,5 +73,5 @@ export default function DeckTree({ rootId }: Props) {
 
   const root = getDeckById(rootId);
   if (!root) return <div className="sub">Deck not found: {rootId}</div>;
-  return <NodeRow deck={root} depth={0} />;
+  return renderDeck(root);
 }

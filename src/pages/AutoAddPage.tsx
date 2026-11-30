@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useSettings } from '../state/settings';
+import { useSettings, type AutoAddAnswerMode } from '../state/settings';
 import { useBackKeybind } from '../hooks/useBackKeybind';
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import CardCreationSettingsSection from '../components/CardCreationSettingsSection';
+import DeckTree from '../components/DeckTree';
 import ToggleSwitch from '../components/ToggleSwitch';
+import { getDeckPathNames } from '../decks';
 import { getAddConflict } from '../state/addActivity';
 import { cancelAutoAddScan, startAutoAddScan, useAutoAddScan } from '../state/autoAddScan';
 
@@ -46,6 +48,7 @@ export default function AutoAddPage() {
 
   const { status, error, busy, cancelling, moveSequence } = useAutoAddScan();
   const [err, setErr] = useState<string | null>(null);
+  const [minimumPlaysDraft, setMinimumPlaysDraft] = useState(String(settings.autoAddMinimumPlays));
 
   const startScan = () => {
     setErr(null);
@@ -82,6 +85,9 @@ export default function AutoAddPage() {
       username,
       fromDate,
       toDate,
+      deckId: settings.autoAddDeckId,
+      answerMode: settings.autoAddAnswerMode,
+      minimumPlays: settings.autoAddMinimumPlays,
       config: {
         otherAnswersAcceptance: Number(settings.otherAnswersAcceptance ?? 0),
         maxOtherAnswerCount: Number(settings.maxOtherAnswerCount ?? 0),
@@ -108,8 +114,8 @@ export default function AutoAddPage() {
             <div className="sub" style={{ marginTop: 2 }}>Choose a source, timeframe, and card defaults before scanning.</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <button className="button secondary" onClick={() => navigate(-1)} title={`Back${backKeys ? ` (${backKeys})` : ''}`}>Back</button>
             {!busy && <button className="button" onClick={startScan}>Start</button>}
+            <button className="button secondary" onClick={() => navigate(-1)} title={`Back${backKeys ? ` (${backKeys})` : ''}`}>Back</button>
             {busy && <button className="button secondary" onClick={cancelAutoAddScan} disabled={cancelling}>Cancel</button>}
           </div>
         </div>
@@ -170,7 +176,59 @@ export default function AutoAddPage() {
         <div className="section">
           <div style={{ fontWeight: 700, marginBottom: 6 }}>Card Creation</div>
           <div className="sub" style={{ marginBottom: 8 }}>These defaults are applied when generating cards during Auto Add.</div>
-          <CardCreationSettingsSection settings={settings} update={update} />
+          <div className="row" role="group" aria-labelledby="auto-add-deck-scope" style={{ display: 'grid', justifyContent: 'stretch', gap: 8 }}>
+            <div>
+              <div id="auto-add-deck-scope">Deck Scope</div>
+              <div className="sub">Includes the selected deck and its subdecks.</div>
+              {settings.autoAddDeckId !== 'openings' && (
+                <div className="sub">Adding to <strong>{getDeckPathNames(settings.autoAddDeckId).join(' / ')}</strong></div>
+              )}
+            </div>
+            <DeckTree rootId="openings" selection={{
+              value: settings.autoAddDeckId,
+              onChange: autoAddDeckId => update({ autoAddDeckId }),
+              rootLabel: 'All decks',
+            }} />
+          </div>
+          <div className="row" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content', gap: 12, alignItems: 'center' }}>
+            <label htmlFor="auto-add-answer-mode">Assign Answers</label>
+            <div className="sub">Choose how new cards get their answer.</div>
+            <select
+              id="auto-add-answer-mode"
+              value={settings.autoAddAnswerMode}
+              onChange={e => update({ autoAddAnswerMode: e.currentTarget.value as AutoAddAnswerMode })}
+              style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px' }}
+            >
+              <option value="best">Best Answer</option>
+              <option value="inferred">Inferred by User's Games</option>
+              <option value="manual">Manually Set on First Review</option>
+            </select>
+          </div>
+          {settings.autoAddAnswerMode === 'inferred' && (
+            <div className="row" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content', gap: 12, alignItems: 'center' }}>
+              <label htmlFor="auto-add-minimum-plays">Minimum Times Played</label>
+              <div className="sub">The most-played move must reach this count and appear in Other Answers.</div>
+              <input
+                id="auto-add-minimum-plays"
+                type="number"
+                min={1}
+                step={1}
+                value={minimumPlaysDraft}
+                onChange={e => {
+                  setMinimumPlaysDraft(e.currentTarget.value);
+                  const count = e.currentTarget.valueAsNumber;
+                  if (Number.isSafeInteger(count) && count >= 1) update({ autoAddMinimumPlays: count });
+                }}
+                onBlur={() => setMinimumPlaysDraft(String(settings.autoAddMinimumPlays))}
+                style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px', width: 80 }}
+              />
+            </div>
+          )}
+          <CardCreationSettingsSection
+            settings={settings}
+            update={update}
+            onManageForcedAnswers={() => navigate('/settings/forced-answers')}
+          />
         </div>
 
         <div className="section" style={{ display: 'grid', gap: 10 }}>

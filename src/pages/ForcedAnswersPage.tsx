@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
+import { useAutoAddScan } from '../state/autoAddScan';
 
 declare global {
   interface Window {
@@ -66,25 +67,44 @@ function fenFromInput(input: string): string | null {
 
 export default function ForcedAnswersPage() {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { busy: scanning } = useAutoAddScan();
   const [map, setMap] = useState<Record<string, string | { move: string; pgn?: string }>>({});
   const [input, setInput] = useState('');
   const [move, setMove] = useState('');
   const [err, setErr] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(true);
 
   useEffect(() => {
     (async () => {
       try {
         const cur = await window.answers?.readAll?.();
         setMap((cur && typeof cur === 'object') ? cur as any : {});
-      } catch {}
+      } catch {
+        setErr('Could not load Forced Answers.');
+      } finally {
+        setSaving(false);
+      }
     })();
   }, []);
 
   const rows: Row[] = useMemo(() => {
     return Object.entries(map).map(([fen4, mv]) => ({ fen4, move: (typeof mv === 'string' ? mv : (mv?.move || '')) }));
   }, [map]);
+
+  const saveOverrides = async (next: typeof map) => {
+    setSaving(true);
+    setErr(null);
+    try {
+      if (!await window.answers?.saveAll?.(next)) throw new Error('Save failed');
+      setMap(next);
+      return true;
+    } catch {
+      setErr('Could not save Forced Answers.');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const addOverride = async () => {
     setErr(null);
@@ -98,12 +118,10 @@ export default function ForcedAnswersPage() {
     const looksLikeFen = /\//.test(trimmed) && trimmed.split(/\s+/).length >= 4;
     const payload = looksLikeFen ? { move: san } : { move: san, pgn: pgnToSanLine(trimmed) };
     const next = { ...map, [fen4]: payload };
-    setMap(next);
-    setSaving(true);
-    try { await window.answers?.saveAll?.(next); } catch {}
-    setSaving(false);
-    setInput('');
-    setMove('');
+    if (await saveOverrides(next)) {
+      setInput('');
+      setMove('');
+    }
   };
 
   async function archiveForFen4(fen4: string, includeDesc: boolean) {
@@ -143,15 +161,14 @@ export default function ForcedAnswersPage() {
   const removeOverride = async (fen4: string, archiveMode: 'none' | 'archive' | 'archive+desc' = 'none') => {
     const next = { ...map } as any;
     delete next[fen4];
-    setMap(next);
-    setSaving(true);
-    try {
-      await window.answers?.saveAll?.(next);
-      if (archiveMode !== 'none') {
+    if (await saveOverrides(next) && archiveMode !== 'none') {
+      setSaving(true);
+      try {
         await archiveForFen4(fen4, archiveMode === 'archive+desc');
+      } finally {
+        setSaving(false);
       }
-    } catch {}
-    setSaving(false);
+    }
   };
 
   return (
@@ -183,8 +200,9 @@ export default function ForcedAnswersPage() {
               onChange={e => setMove(e.currentTarget.value)}
               style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px' }}
             />
-            <button className="button" onClick={addOverride} disabled={saving}>Save</button>
+            <button className="button" onClick={addOverride} disabled={saving || scanning}>Save</button>
           </div>
+          {scanning && <div className="sub" role="status" style={{ marginTop: 8 }}>Forced Answers can be edited when Auto Add finishes.</div>}
           {err && <div style={{ color: 'var(--danger, #d33)', marginTop: 8 }}>{err}</div>}
         </div>
 
@@ -209,9 +227,9 @@ export default function ForcedAnswersPage() {
                     <details>
                       <summary className="button secondary" style={{ cursor: 'pointer' }}>Remove ▾</summary>
                       <div style={{ position: 'absolute', right: 0, background: 'var(--panel, #222)', border: '1px solid var(--border-strong)', borderRadius: 8, padding: 6, zIndex: 10, minWidth: 260 }}>
-                        <button className="button" style={{ width: '100%', textAlign: 'left' }} disabled={saving} onClick={() => removeOverride(fen4, 'none')}>Remove Forced Answer</button>
-                        <button className="button" style={{ width: '100%', textAlign: 'left', marginTop: 6 }} disabled={saving} onClick={() => removeOverride(fen4, 'archive')}>Remove & Archive Forced Answer</button>
-                        <button className="button" style={{ width: '100%', textAlign: 'left', marginTop: 6 }} disabled={saving} onClick={() => removeOverride(fen4, 'archive+desc')}>Remove & Archive Forced Answer & Descendants</button>
+                        <button className="button" style={{ width: '100%', textAlign: 'left' }} disabled={saving || scanning} onClick={() => removeOverride(fen4, 'none')}>Remove Forced Answer</button>
+                        <button className="button" style={{ width: '100%', textAlign: 'left', marginTop: 6 }} disabled={saving || scanning} onClick={() => removeOverride(fen4, 'archive')}>Remove & Archive Forced Answer</button>
+                        <button className="button" style={{ width: '100%', textAlign: 'left', marginTop: 6 }} disabled={saving || scanning} onClick={() => removeOverride(fen4, 'archive+desc')}>Remove & Archive Forced Answer & Descendants</button>
                       </div>
                     </details>
                   </div>

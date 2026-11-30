@@ -209,6 +209,54 @@ body {
   font-size: 13px;
 }
 
+.settings-accounts,
+.settings-account {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-account {
+  justify-content: stretch;
+}
+
+.settings-account-header,
+.settings-account-controls,
+.settings-account-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-account-header {
+  justify-content: space-between;
+}
+
+.settings-account input[type="text"],
+.settings-account input[type="date"] {
+  background: #fff;
+  color: #000;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.settings-account-date {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.settings-account .button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.settings-account-hint {
+  margin-top: 6px;
+}
+
 .board-square-button {
   cursor: pointer;
 }

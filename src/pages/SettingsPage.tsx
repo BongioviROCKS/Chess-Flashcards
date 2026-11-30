@@ -4,8 +4,8 @@ import { getSchedulerConfig, setSchedulerConfig, getPresets, SchedulerConfig } f
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
 import { getSchedulingPrefs, setSchedulingPrefs, CardSchedulingPrefs } from '../state/schedulingPrefs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import AccountSettingsSection from '../components/AccountSettingsSection';
 import CardCreationSettingsSection from '../components/CardCreationSettingsSection';
-import ToggleSwitch from '../components/ToggleSwitch';
 
 type CardgenConfig = {
   otherAnswersAcceptance: number;
@@ -168,49 +168,7 @@ export default function SettingsPage() {
         </div>
 
         <div className="grid" style={{ gap: 14 }}>
-          {/* Accounts */}
-          <div className="section">
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>Accounts</div>
-            <div className="sub" style={{ marginBottom: 8 }}>Link accounts to enable Auto Add and future integrations.</div>
-
-            {/* Chess.com username */}
-            <div className="row" title="Used by Auto Add to scan your games" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content max-content', gap: 12, alignItems: 'center' }}>
-              <div style={{ color: settings.chessComEnabled ? 'inherit' : 'var(--muted)' }}>Chess.com Username</div>
-              <div className="sub">Optional; used by Auto Add</div>
-              <input
-                type="text"
-                value={settings.chessComUser || ''}
-                onChange={e => update({ chessComUser: e.currentTarget.value })}
-                style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px', justifySelf: 'end', minWidth: 180, opacity: settings.chessComEnabled ? 1 : 0.5 }}
-                placeholder="username"
-                disabled={!settings.chessComEnabled}
-              />
-              <div style={{ justifySelf: 'end', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)' }}>
-                <span className="sub">Scan</span>
-                <ToggleSwitch checked={!!settings.chessComEnabled} onChange={(next) => update({ chessComEnabled: next })} />
-              </div>
-            </div>
-
-            {/* Lichess username */}
-            <div className="row" title="Reserved for future auto-add support" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content max-content', gap: 12, alignItems: 'center' }}>
-              <div style={{ color: settings.lichessEnabled ? 'inherit' : 'var(--muted)' }}>Lichess Username</div>
-              <div className="sub">Optional</div>
-              <input
-                type="text"
-                value={settings.lichessUser || ''}
-                onChange={e => update({ lichessUser: e.currentTarget.value })}
-                style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px', justifySelf: 'end', minWidth: 180, opacity: settings.lichessEnabled ? 1 : 0.5 }}
-                placeholder="username"
-                disabled={!settings.lichessEnabled}
-              />
-              <div style={{ justifySelf: 'end', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)' }}>
-                <span className="sub">Scan</span>
-                <ToggleSwitch checked={!!settings.lichessEnabled} onChange={(next) => update({ lichessEnabled: next })} />
-              </div>
-            </div>
-
-            {/* (moved) Keybinds now lives in Preferences section */}
-          </div>
+          <AccountSettingsSection />
 
           {/* Preferences */}
           <div className="section">
@@ -286,14 +244,14 @@ export default function SettingsPage() {
           <div style={{ fontWeight: 700, marginBottom: 6 }}>Card Creation</div>
           <div className="sub" style={{ marginBottom: 8 }}>Defaults used when analyzing games and creating cards.</div>
 
-          <CardCreationSettingsSection settings={settings} update={update} />
-
-          {/* Forced Answers (moved here) */}
-          <div className="row" title="Override engine-best answers per position (per-FEN forced moves)" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content', gap: 12, alignItems: 'center' }}>
-            <div>Forced Answers</div>
-            <div className="sub">Manage per-position overrides</div>
-            <button className="button" onClick={async () => { await maybeSaveCardgenConfig(); navigate('/settings/forced-answers', { state: { from: location } }); }} style={{ justifySelf: 'end' }}>Manage</button>
-          </div>
+          <CardCreationSettingsSection
+            settings={settings}
+            update={update}
+            onManageForcedAnswers={async () => {
+              await maybeSaveCardgenConfig();
+              navigate('/settings/forced-answers', { state: { from: location } });
+            }}
+          />
         </div>
 
         {/* Card Ordering */}

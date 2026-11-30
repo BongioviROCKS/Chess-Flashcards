@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { getDeckById } from '../decks';
 
 type Theme = 'dark' | 'light';
+export type AutoAddAnswerMode = 'best' | 'inferred' | 'manual';
 
 export type Settings = {
   theme: Theme;
@@ -13,6 +15,9 @@ export type Settings = {
   stockfishDepth: number;
   stockfishThreads: number;
   stockfishHash: number;
+  autoAddAnswerMode: AutoAddAnswerMode;
+  autoAddMinimumPlays: number;
+  autoAddDeckId: string;
   // Accounts
   chessComUser?: string;
   lichessUser?: string;
@@ -30,6 +35,9 @@ const DEFAULTS: Settings = {
   stockfishDepth: 25,
   stockfishThreads: 1,
   stockfishHash: 1024,
+  autoAddAnswerMode: 'best',
+  autoAddMinimumPlays: 1,
+  autoAddDeckId: 'openings',
   chessComUser: '',
   lichessUser: '',
   chessComEnabled: true,
@@ -65,6 +73,13 @@ function load(): Settings {
     // Stockfish engine options are pinned to defaults (no user override)
     merged.stockfishThreads = DEFAULTS.stockfishThreads;
     merged.stockfishHash = DEFAULTS.stockfishHash;
+    if (merged.autoAddAnswerMode !== 'inferred' && merged.autoAddAnswerMode !== 'manual') {
+      merged.autoAddAnswerMode = DEFAULTS.autoAddAnswerMode;
+    }
+    if (!Number.isSafeInteger(merged.autoAddMinimumPlays) || merged.autoAddMinimumPlays < 1) {
+      merged.autoAddMinimumPlays = DEFAULTS.autoAddMinimumPlays;
+    }
+    if (!getDeckById(merged.autoAddDeckId)) merged.autoAddDeckId = DEFAULTS.autoAddDeckId;
 
     merged.chessComEnabled = typeof (parsed as any).chessComEnabled === 'boolean' ? (parsed as any).chessComEnabled : DEFAULTS.chessComEnabled;
     merged.lichessEnabled = typeof (parsed as any).lichessEnabled === 'boolean' ? (parsed as any).lichessEnabled : DEFAULTS.lichessEnabled;

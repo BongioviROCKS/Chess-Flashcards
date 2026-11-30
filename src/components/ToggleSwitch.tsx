@@ -9,7 +9,7 @@ type Props = {
 
 export default function ToggleSwitch({ checked, onChange, disabled, id }: Props) {
   return (
-    <label className="toggle-switch" aria-label="Toggle" htmlFor={id}>
+    <label className="toggle-switch" aria-label={id ? undefined : 'Toggle'} htmlFor={id}>
       <input
         id={id}
         type="checkbox"

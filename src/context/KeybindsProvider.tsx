@@ -139,6 +139,10 @@ export const KeybindsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [binds]);
 
   const getActionsForEvent = useCallback((e: KeyboardEvent): KeyAction[] => {
+    if (['Enter', ' '].includes(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+        e.target instanceof HTMLElement && e.target.closest('[data-native-key-activation]')) {
+      return [];
+    }
     const keyString = eventToKeyString(e);
     if (!keyString) return [];
     const hits: KeyAction[] = [];

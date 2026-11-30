@@ -1,24 +1,12 @@
+import deckDefinitions from '../electron/decks.json';
+
 export type Deck = {
   id: string;
   name: string;
   parentId?: string | null;
 };
 
-export const decks: Deck[] = [
-  { id: 'openings', name: 'Openings', parentId: null },
-  { id: 'openings-white', name: 'White', parentId: 'openings' },
-  { id: 'openings-black', name: 'Black', parentId: 'openings' },
-
-  // White subdecks
-  { id: 'white-scotch', name: 'Scotch', parentId: 'openings-white' },
-  { id: 'white-caro-kann', name: 'Caro Kann', parentId: 'openings-white' },
-  { id: 'white-other', name: 'Other', parentId: 'openings-white' },
-
-  // Black subdecks
-  { id: 'black-italian', name: 'Italian', parentId: 'openings-black' },
-  { id: 'black-queens-gambit', name: "Queen's Gambit", parentId: 'openings-black' },
-  { id: 'black-other', name: 'Other', parentId: 'openings-black' }
-];
+export const decks: Deck[] = deckDefinitions;
 
 export function getRootDecks() {
   return decks.filter(d => !d.parentId);

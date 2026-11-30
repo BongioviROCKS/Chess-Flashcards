@@ -1,0 +1,11 @@
+[
+  { "id": "openings", "name": "Openings", "parentId": null },
+  { "id": "openings-white", "name": "White", "parentId": "openings" },
+  { "id": "openings-black", "name": "Black", "parentId": "openings" },
+  { "id": "white-scotch", "name": "Scotch", "parentId": "openings-white", "opening": ["e4", "e5", "Nf3", "Nc6", "d4"] },
+  { "id": "white-caro-kann", "name": "Caro Kann", "parentId": "openings-white", "opening": ["e4", "c6"] },
+  { "id": "white-other", "name": "Other", "parentId": "openings-white" },
+  { "id": "black-italian", "name": "Italian", "parentId": "openings-black", "opening": ["e4", "e5", "Nf3", "Nc6", "Bc4"] },
+  { "id": "black-queens-gambit", "name": "Queen's Gambit", "parentId": "openings-black", "opening": ["d4", "d5", "c4"] },
+  { "id": "black-other", "name": "Other", "parentId": "openings-black" }
+]

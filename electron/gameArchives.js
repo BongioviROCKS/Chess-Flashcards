@@ -1,0 +1,90 @@
+async function fetchArchive(url, accept, signal) {
+  const res = await fetch(url, {
+    headers: {
+      'Accept': accept,
+      'User-Agent': 'ChessFlashcards/0.1 (+https://github.com/)'
+    },
+    cache: 'no-store',
+    signal,
+  }).catch(error => ({ ok: false, status: 0, statusText: error?.message }));
+  signal?.throwIfAborted();
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status || 'ERR'} for ${url} (${res.statusText || 'network error'})`);
+  }
+  return res;
+}
+
+export async function fetchArchiveJson(url, signal) {
+  const response = await fetchArchive(url, 'application/json', signal);
+  return response.json();
+}
+
+function isInRange(timestamp, { start, end }) {
+  if (!Number.isFinite(timestamp)) return start === null && end === null;
+  return (start === null || timestamp >= start) && (end === null || timestamp < end);
+}
+
+export async function* chessComGames(username, range) {
+  const base = `https://api.chess.com/pub/player/${encodeURIComponent(username)}/games`;
+  const { archives } = await fetchArchiveJson(`${base}/archives`, AbortSignal.timeout(30_000));
+  if (!Array.isArray(archives)) throw new Error('Chess.com returned an invalid archive list.');
+
+  for (const archive of [...archives].reverse()) {
+    const month = /\/(\d{4})\/(0[1-9]|1[0-2])\/?$/.exec(archive);
+    if (!month) throw new Error('Chess.com returned an invalid archive month.');
+    const [, year, monthNumber] = month;
+    const monthStart = Date.parse(`${year}-${monthNumber}-01T00:00:00Z`);
+    const monthEnd = new Date(monthStart);
+    monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
+    if (range.start !== null && monthEnd.getTime() <= range.start) continue;
+    if (range.end !== null && monthStart >= range.end) continue;
+
+    const { games } = await fetchArchiveJson(`${base}/${year}/${monthNumber}`, AbortSignal.timeout(30_000));
+    if (!Array.isArray(games)) throw new Error('Chess.com returned an invalid game archive.');
+    for (const game of games) {
+      if (isInRange(game.end_time * 1000, range)) yield game;
+    }
+  }
+}
+
+export async function* lichessGames(username, range) {
+  const url = new URL(`https://lichess.org/api/games/user/${encodeURIComponent(username)}`);
+  // Lichess treats `since` as exclusive and enforces a minimum parameter value.
+  const minTimestamp = 1356998400070;
+  if (range.start !== null && range.start > minTimestamp) url.searchParams.set('since', String(range.start - 1));
+  if (range.end !== null && range.end >= minTimestamp) url.searchParams.set('until', String(range.end));
+  url.searchParams.set('ongoing', 'false');
+  url.searchParams.set('moves', 'true');
+
+  // Limit stalls between chunks without imposing a time limit on large histories.
+  const controller = new AbortController();
+  let timeout;
+  const resetTimeout = () => {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => controller.abort(new Error('Lichess stopped responding.')), 30_000);
+  };
+  resetTimeout();
+  try {
+    const response = await fetchArchive(url, 'application/x-ndjson', controller.signal);
+    const decoder = new TextDecoder();
+    let pending = '';
+    for await (const chunk of response.body) {
+      resetTimeout();
+      pending += decoder.decode(chunk, { stream: true });
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const game = JSON.parse(line);
+        if (isInRange(game.createdAt, range)) yield game;
+      }
+    }
+    pending += decoder.decode();
+    if (pending.trim()) {
+      const game = JSON.parse(pending);
+      if (isInRange(game.createdAt, range)) yield game;
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
