@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useSettings, type AutoAddAnswerMode } from '../state/settings';
 import { useBackKeybind } from '../hooks/useBackKeybind';
 import { useKeybinds, formatActionKeys } from '../context/KeybindsProvider';
+import AccountSettingsSection from '../components/AccountSettingsSection';
 import CardCreationSettingsSection from '../components/CardCreationSettingsSection';
 import DeckTree from '../components/DeckTree';
-import ToggleSwitch from '../components/ToggleSwitch';
 import { getDeckPathNames } from '../decks';
 import { getAddConflict } from '../state/addActivity';
 import { cancelAutoAddScan, startAutoAddScan, useAutoAddScan } from '../state/autoAddScan';
@@ -37,15 +37,6 @@ export default function AutoAddPage() {
   const [toDate, setToDate] = useState<string>(tf.to);
   useEffect(() => { saveTimeframe(fromDate, toDate); }, [fromDate, toDate]);
 
-  const [chessUser, setChessUser] = useState(settings.chessComUser || '');
-  const [lichessUser, setLichessUser] = useState(settings.lichessUser || '');
-  const [chessEnabled, setChessEnabled] = useState<boolean>(!!settings.chessComEnabled);
-  const [lichessEnabled, setLichessEnabled] = useState<boolean>(!!settings.lichessEnabled);
-  useEffect(() => setChessUser(settings.chessComUser || ''), [settings.chessComUser]);
-  useEffect(() => setLichessUser(settings.lichessUser || ''), [settings.lichessUser]);
-  useEffect(() => setChessEnabled(!!settings.chessComEnabled), [settings.chessComEnabled]);
-  useEffect(() => setLichessEnabled(!!settings.lichessEnabled), [settings.lichessEnabled]);
-
   const { status, error, busy, cancelling, moveSequence } = useAutoAddScan();
   const [err, setErr] = useState<string | null>(null);
   const [minimumPlaysDraft, setMinimumPlaysDraft] = useState(String(settings.autoAddMinimumPlays));
@@ -58,9 +49,10 @@ export default function AutoAddPage() {
       return;
     }
 
-    const enabledCount = Number(chessEnabled) + Number(lichessEnabled);
+    const { chessComEnabled, lichessEnabled, chessComUser, lichessUser } = settings;
+    const enabledCount = Number(chessComEnabled) + Number(lichessEnabled);
     if (!enabledCount) {
-      setErr('Enable Chess.com or Lichess to scan.');
+      setErr('Enable Auto Add for Chess.com or Lichess.');
       return;
     }
     if (enabledCount > 1) {
@@ -68,8 +60,8 @@ export default function AutoAddPage() {
       return;
     }
 
-    const target = chessEnabled ? 'chess' : 'lichess';
-    const username = (target === 'chess' ? chessUser : lichessUser).trim();
+    const target = chessComEnabled ? 'chess' : 'lichess';
+    const username = (target === 'chess' ? chessComUser : lichessUser)?.trim();
     if (!username) {
       setErr(`Enter a ${target === 'chess' ? 'Chess.com' : 'Lichess'} username or disable that source.`);
       return;
@@ -80,7 +72,6 @@ export default function AutoAddPage() {
       return;
     }
 
-    update({ chessComUser: chessUser, lichessUser, chessComEnabled: chessEnabled, lichessEnabled });
     void startAutoAddScan(target, {
       username,
       fromDate,
@@ -120,41 +111,7 @@ export default function AutoAddPage() {
           </div>
         </div>
 
-        <div className="section" style={{ display: 'grid', gap: 10 }}>
-          <div style={{ fontWeight: 700 }}>Accounts</div>
-          <div className="row" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content max-content', gap: 12, alignItems: 'center' }}>
-            <div style={{ color: chessEnabled ? 'inherit' : 'var(--muted)' }}>Chess.com</div>
-            <div className="sub">Scan your Chess.com games</div>
-            <input
-              type="text"
-              value={chessUser}
-              onChange={e => { setChessUser(e.currentTarget.value); update({ chessComUser: e.currentTarget.value }); }}
-              style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px', justifySelf: 'end', minWidth: 180, opacity: chessEnabled ? 1 : 0.5 }}
-              placeholder="username"
-              disabled={!chessEnabled}
-            />
-            <div style={{ justifySelf: 'end', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)' }}>
-              <span className="sub">Scan</span>
-              <ToggleSwitch checked={chessEnabled} onChange={(next) => { setChessEnabled(next); update({ chessComEnabled: next }); }} />
-            </div>
-          </div>
-          <div className="row" style={{ display: 'grid', gridTemplateColumns: '220px 1fr max-content max-content', gap: 12, alignItems: 'center' }}>
-            <div style={{ color: lichessEnabled ? 'inherit' : 'var(--muted)' }}>Lichess</div>
-            <div className="sub">Scan your Lichess games</div>
-            <input
-              type="text"
-              value={lichessUser}
-              onChange={e => { setLichessUser(e.currentTarget.value); update({ lichessUser: e.currentTarget.value }); }}
-              style={{ backgroundColor: '#ffffff', color: '#000000', border: '1px solid var(--border-strong)', borderRadius: 8, padding: '6px 8px', justifySelf: 'end', minWidth: 180, opacity: lichessEnabled ? 1 : 0.5 }}
-              placeholder="username"
-              disabled={!lichessEnabled}
-            />
-            <div style={{ justifySelf: 'end', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)' }}>
-              <span className="sub">Scan</span>
-              <ToggleSwitch checked={lichessEnabled} onChange={(next) => { setLichessEnabled(next); update({ lichessEnabled: next }); }} />
-            </div>
-          </div>
-        </div>
+        <AccountSettingsSection />
 
         <div className="section" style={{ display: 'grid', gap: 10 }}>
           <div style={{ fontWeight: 700 }}>Timeframe</div>

@@ -50,7 +50,7 @@ function AccountRow({ provider, name, username, onUsernameChange, autoAdd, onAut
             disabled={lastScan?.busy}
           />
           <div className="settings-account-toggle">
-            <label htmlFor={`${id}-auto-add`} className="sub">Auto Add</label>
+            <label htmlFor={`${id}-auto-add`} className="sub">Include in Auto Add</label>
             <ToggleSwitch id={`${id}-auto-add`} checked={autoAdd} onChange={onAutoAddChange} />
           </div>
           <button
@@ -61,7 +61,7 @@ function AccountRow({ provider, name, username, onUsernameChange, autoAdd, onAut
             disabled={!account || !window.positions || scanRunning || (showDates && invalidRange)}
             onClick={handleScan}
           >
-            {status?.busy ? 'Scanning…' : 'Scan'}
+            {status?.busy ? 'Updating…' : 'Update Position Counts'}
           </button>
         </div>
       </div>
