@@ -441,7 +441,6 @@ function registerIpc() {
         console.log('[scanGame] deviation: expected', expected, 'got', nextSan, forced ? '(forced answer)' : '');
         return { created, deviated: true, expected, got: nextSan, forced: !!forced };
       }
-      if (answerMode === 'manual' && created) return { created };
     }
 
     console.log('[scanGame] finished game created=', created);
