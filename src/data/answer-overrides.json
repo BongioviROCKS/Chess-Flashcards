@@ -13,5 +13,9 @@
   },
   "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -": {
     "move": "e4"
+  },
+  "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -": {
+    "move": "c3",
+    "pgn": "e4 c5"
   }
 }

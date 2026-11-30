@@ -4,8 +4,37 @@
   { "id": "openings-black", "name": "Black", "parentId": "openings" },
   { "id": "white-scotch", "name": "Scotch", "parentId": "openings-white", "opening": ["e4", "e5", "Nf3", "Nc6", "d4"] },
   { "id": "white-caro-kann", "name": "Caro Kann", "parentId": "openings-white", "opening": ["e4", "c6"] },
+  { "id": "white-french", "name": "French", "parentId": "openings-white", "opening": ["e4", "e6"] },
+  {
+    "id": "white-modern", "name": "Modern", "parentId": "openings-white", "opening": ["e4", "g6"],
+    "openingAlternatives": [["d4", "g6"]]
+  },
+  { "id": "white-sicilian", "name": "Sicilian", "parentId": "openings-white", "opening": ["e4", "c5"] },
+  { "id": "white-petrov", "name": "Petrov", "parentId": "openings-white", "opening": ["e4", "e5", "Nf3", "Nf6"] },
+  { "id": "white-philidor", "name": "Philidor", "parentId": "openings-white", "opening": ["e4", "e5", "Nf3", "d6"] },
+  { "id": "white-scandinavian", "name": "Scandinavian", "parentId": "openings-white", "opening": ["e4", "d5"] },
+  { "id": "white-alekhine", "name": "Alekhine", "parentId": "openings-white", "opening": ["e4", "Nf6"] },
+  { "id": "white-nimzowitsch", "name": "Nimzowitsch", "parentId": "openings-white", "opening": ["e4", "Nc6"] },
+  { "id": "white-owen", "name": "Owen", "parentId": "openings-white", "opening": ["e4", "b6"] },
   { "id": "white-other", "name": "Other", "parentId": "openings-white" },
   { "id": "black-italian", "name": "Italian", "parentId": "openings-black", "opening": ["e4", "e5", "Nf3", "Nc6", "Bc4"] },
   { "id": "black-queens-gambit", "name": "Queen's Gambit", "parentId": "openings-black", "opening": ["d4", "d5", "c4"] },
+  { "id": "black-ruy-lopez", "name": "Ruy Lopez", "parentId": "openings-black", "opening": ["e4", "e5", "Nf3", "Nc6", "Bb5"] },
+  { "id": "black-scotch", "name": "Scotch", "parentId": "openings-black", "opening": ["e4", "e5", "Nf3", "Nc6", "d4"] },
+  { "id": "black-vienna", "name": "Vienna", "parentId": "openings-black", "opening": ["e4", "e5", "Nc3"] },
+  { "id": "black-center", "name": "Center", "parentId": "openings-black", "opening": ["e4", "e5", "d4"] },
+  { "id": "black-kings-gambit", "name": "King's Gambit", "parentId": "openings-black", "opening": ["e4", "e5", "f4"] },
+  {
+    "id": "black-london", "name": "London", "parentId": "openings-black", "opening": ["d4", "d5", "Bf4"],
+    "openingAlternatives": [
+      ["d4", "Nf6", "Bf4"],
+      ["d4", "d5", "Nf3", "Nf6", "Bf4"],
+      ["d4", "d5", "Nf3", "e6", "Bf4"],
+      ["d4", "Nf6", "Nf3", "e6", "Bf4"],
+      ["d4", "Nf6", "Nf3", "g6", "Bf4"]
+    ]
+  },
+  { "id": "black-reti", "name": "Reti", "parentId": "openings-black", "opening": ["Nf3", "d5", "c4"] },
+  { "id": "black-english", "name": "English", "parentId": "openings-black", "opening": ["c4"] },
   { "id": "black-other", "name": "Other", "parentId": "openings-black" }
 ]

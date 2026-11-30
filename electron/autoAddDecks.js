@@ -15,10 +15,13 @@ function isInDeck(deck, parentId) {
 
 for (const deck of decks) {
   if (!deck.opening) continue;
-  const board = new Chess();
-  for (const move of deck.opening) board.move(move);
   const side = isInDeck(deck, 'openings-white') ? 'w' : 'b';
-  openingDecks[side].set(positionKey(board.fen()), deck.id);
+  const lines = [deck.opening, ...(deck.openingAlternatives ?? [])];
+  for (const line of lines) {
+    const board = new Chess();
+    for (const move of line) board.move(move);
+    openingDecks[side].set(positionKey(board.fen()), deck.id);
+  }
 }
 
 export function getAutoAddDeckScope(deckId) {
