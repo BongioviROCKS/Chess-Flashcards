@@ -13,7 +13,6 @@ import { getAutoAddDeckScope, getOtherDeck, routeAutoAddMoves } from './autoAddD
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
 
-const isDev = !app.isPackaged;
 const ROOT = process.cwd();
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL && String(process.env.ELECTRON_START_URL).trim();
 const DIST_INDEX_PATH = path.resolve(ROOT, 'dist', 'index.html');
@@ -329,13 +328,12 @@ function registerIpc() {
   }
 
   async function runMakeCardWithMoves({ signal, ...args }) {
-    const runSignal = isDev ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
     try {
-      return await runCardgen({ ...args, signal: runSignal, includeArchived: !args.forcedAnswer });
+      return await runCardgen({ ...args, signal, includeArchived: !args.forcedAnswer });
     } catch (error) {
       if (signal.aborted) return { ok: false, cancelled: true };
       console.warn('[scan] make-card failed:', error?.message || error);
-      return { ok: false };
+      return { ok: false, message: error?.message || 'Stockfish analysis failed.' };
     }
   }
 
@@ -419,18 +417,19 @@ function registerIpc() {
           forcedAnswer: forced,
           answerMode,
           inferredAnswer: mostPlayedMove(moveCounts?.get(fenKey4(fen)), minimumPlays),
+          onAnalysisProgress: analysis => onPosProgress?.({ posIdx, posTotal, fen, pathKey, creating: true, analysis }),
         });
         if (!res.ok) {
-          console.warn('[scanGame] make-card failed for pathKey');
-          return { created, cancelled: !!res.cancelled };
+          if (res.cancelled) return { created, cancelled: true };
+          const reason = res.message || 'Stockfish analysis failed.';
+          return { created, error: `Could not create a card for ${pathKey || 'the starting position'}. ${reason}` };
         }
         if (!res.skipped) created += 1;
         // Reload and find new card
         cardsCache = loadCardsArray();
         card = findCardInDeck(deckId);
         if (!card) {
-          console.warn('[scanGame] created card not found after reload');
-          return { created };
+          return { created, error: 'The generated card could not be read back from the library.' };
         }
       }
 
@@ -761,13 +760,16 @@ function registerIpc() {
       const toTs = toStr ? Date.parse(toStr + 'T23:59:59Z') : null;
       console.log(`[scan] start username=${usernameLC} limit=${Number.isFinite(limit) && limit < Number.MAX_SAFE_INTEGER ? limit : 'unlimited'} range=${fromStr || '(-inf)'}..${toStr || '(+inf)'} wc=${wcId}`);
 
-      const ledger = loadScannedLedger();
+      const savedLedger = loadScannedLedger();
+      const emptyLibrary = !fs.existsSync(CARDS_PATH) || !parseCardsJsonText(fs.readFileSync(CARDS_PATH, 'utf-8')).length;
+      const ledger = emptyLibrary ? {} : savedLedger;
       const userKey = `chesscom:${usernameLC}${deckScope ? `:deck:${deckScopeId}` : ''}`;
       const overridesKey = answerOverridesKey(forcedMap);
       const previousScan = ledger[userKey];
       // Deviations recorded under an earlier answer list may now lead to more positions.
-      let ledgerDirty = previousScan?.overridesKey !== overridesKey;
-      const scannedMap = new Set(ledgerDirty ? [] : Object.keys(previousScan?.games || {}));
+      const overridesChanged = previousScan?.overridesKey !== overridesKey;
+      let ledgerDirty = overridesChanged || (emptyLibrary && Object.keys(savedLedger).length > 0);
+      const scannedMap = new Set(overridesChanged ? [] : Object.keys(previousScan?.games || {}));
       const persistLedger = () => {
         const nextMap = {};
         for (const k of scannedMap) nextMap[k] = true;
@@ -846,6 +848,7 @@ function registerIpc() {
       emitProgress({ phase: 'start', total: queue.length, message: startMessage });
 
       let idx = 0;
+      let scanError;
       for (const { gameKey, game, replay } of queue) {
         if (signal.aborted) break;
         const gameNumber = idx + 1;
@@ -856,11 +859,14 @@ function registerIpc() {
         emitProgress({ phase: 'game', index: gameNumber, total: queue.length, url: gameKey, message: `Scanning ${gameLabel}` });
 
         const gameReplay = replay === undefined ? readGameForUser(game, usernameLC, gameKey) : replay;
-        const res = await scanOneGameForUser(gameKey, gameReplay, ({ posIdx, posTotal, fen, pathKey, creating }) => {
-          const phase = creating ? 'creating' : 'position';
-          const message = creating
+        const res = await scanOneGameForUser(gameKey, gameReplay, ({ posIdx, posTotal, fen, pathKey, creating, analysis }) => {
+          const phase = analysis ? 'analyzing' : creating ? 'creating' : 'position';
+          let message = creating
             ? `Creating card in ${gameLabel}`
             : `Evaluating move in ${gameLabel}`;
+          if (analysis) {
+            message = `Stockfish depth ${analysis.depth}/${analysis.targetDepth} in ${gameLabel} (${analysis.elapsedSeconds}s)`;
+          }
           emitProgress({
             phase,
             index: gameNumber,
@@ -879,7 +885,7 @@ function registerIpc() {
         const deviated = !!res?.deviated;
         const cancelledGame = !!res?.cancelled;
         if (res?.created) createdCount += res.created;
-        if (!cancelledGame) {
+        if (!cancelledGame && !res?.error) {
           if (deviated) {
             const prevSize = scannedMap.size;
             scannedMap.add(gameKey);
@@ -891,6 +897,7 @@ function registerIpc() {
         const nextGame = gameNumber < queue.length ? ' Moving to the next game.' : '';
         let gameMessage = `Finished ${gameLabel}.`;
         if (cancelledGame) gameMessage = `Cancelled during ${gameLabel}.`;
+        else if (res?.error) gameMessage = res.error;
         else if (deviated) gameMessage = `Incorrect move in ${gameLabel}.${nextGame}`;
         else if (res?.unanswered) gameMessage = `No answer assigned in ${gameLabel}.${nextGame}`;
         else if (res?.skipped) gameMessage = `Skipped ${gameLabel}.${nextGame}`;
@@ -907,6 +914,10 @@ function registerIpc() {
         });
 
         if (cancelledGame) break;
+        if (res?.error) {
+          scanError = res.error;
+          break;
+        }
 
         idx += 1;
         if (idx < queue.length) await sleep(50);
@@ -916,9 +927,10 @@ function registerIpc() {
       if (ledgerDirty) persistLedger();
 
       const cancelled = signal.aborted;
-      const msg = `${cancelled ? 'Scan canceled.' : 'Scan complete.'} Games processed: ${scannedCount}. New cards: ${createdCount}.`;
+      const status = cancelled ? 'Scan canceled.' : scanError ? `Scan stopped. ${scanError}` : 'Scan complete.';
+      const msg = `${status} Games processed: ${scannedCount}. New cards: ${createdCount}.`;
       emitProgress({ phase: 'done', index: queue.length, total: queue.length, message: msg });
-      const result = { ok: true, message: msg, scanned: scannedCount, created: createdCount, cancelled };
+      const result = { ok: !scanError, message: msg, scanned: scannedCount, created: createdCount, cancelled };
       console.log(`[scan] done wc=${wcId} cancelled=${cancelled} scanned=${scannedCount} created=${createdCount}`);
       return finish(result);
     } catch (e) {

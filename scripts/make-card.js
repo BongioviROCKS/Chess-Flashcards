@@ -288,18 +288,27 @@ function uciToSanLine(initialFen, uciMoves) {
   }
   return out;
 }
-async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, resolveOpts, signal) {
+async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, resolveOpts, signal, onProgress) {
   signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {
     const child = startEngine(resolveOpts);
     const output = createInterface({ input: child.stdout });
     const pvMap = new Map(); // multipv -> latest info
+    const startedAt = Date.now();
+    let reachedDepth = 0;
     let settled = false;
+    const reportProgress = () => onProgress?.({
+      depth: reachedDepth,
+      targetDepth: depth,
+      elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    });
+    const progressTimer = onProgress ? setInterval(reportProgress, 5000) : undefined;
 
     const finish = (error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(progressTimer);
       signal?.removeEventListener('abort', cancel);
       output.close();
       try { child.stdin.end(); } catch {}
@@ -317,7 +326,13 @@ async function analyzeWithStockfish(fen, { depth, threads, hash, multipv }, reso
       if (signal?.aborted) return;
       if (line.startsWith('info ') && line.includes(' pv ')) {
         const info = parseInfo(line);
-        if (info.score && info.pv.length) pvMap.set(info.multipv || 1, info);
+        if (info.score && info.pv.length) {
+          pvMap.set(info.multipv || 1, info);
+          if (info.multipv === 1 && info.depth > reachedDepth) {
+            reachedDepth = info.depth;
+            reportProgress();
+          }
+        }
       } else if (line.startsWith('bestmove')) {
         finish();
       }
@@ -450,6 +465,7 @@ export async function createCard({
   inferredAnswer = '',
   saveCard = true,
   signal = undefined,
+  onAnalysisProgress = undefined,
   tags = undefined
 } = {}) {
   signal?.throwIfAborted();
@@ -538,7 +554,7 @@ export async function createCard({
   const shouldRunEngine = !!overwriteId || !sameFenCards.length || !!forcedSAN;
   if (shouldRunEngine) {
     const t0 = Date.now();
-    infos = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv }, resolveEngine, signal);
+    infos = await analyzeWithStockfish(reviewFenLoad, { depth, threads, hash, multipv }, resolveEngine, signal, onAnalysisProgress);
     signal?.throwIfAborted();
     engineMs = Date.now() - t0;
     if (saveCard) {

@@ -50,18 +50,19 @@ export async function startAutoAddScan(source: Source, options: AutoAddOptions) 
     if (!scan) throw new Error(source === 'chess' ? 'Auto Add is not available in this build.' : 'Lichess scanning is not available in this build.');
     unsubscribe = autogen?.onProgress(progress => {
       if (snapshot.cancelling) return;
+      const atPosition = progress.phase === 'position' || progress.phase === 'creating' || progress.phase === 'analyzing';
       update({
         status: progress.message ?? snapshot.status,
-        moveSequence: progress.phase === 'position' || progress.phase === 'creating' ? progress.pgn ?? null : null,
+        moveSequence: atPosition ? progress.pgn ?? null : null,
       });
     });
     if (options.config) void window.cardgen?.saveConfig?.(options.config).catch(() => {});
 
     const result = await scan(options);
-    if (!result.ok) throw new Error(result.message || 'Auto Add failed.');
-    update({ status: result.message || 'Scan complete.' });
+    if (result.ok) update({ status: result.message || 'Scan complete.' });
     const cards = await window.cards?.readAll?.().catch(() => null);
     if (cards) replaceCards(cards);
+    if (!result.ok) throw new Error(result.message || 'Auto Add failed.');
   } catch (error) {
     update({ status: null, error: error instanceof Error ? error.message : 'Auto Add failed.' });
   } finally {
